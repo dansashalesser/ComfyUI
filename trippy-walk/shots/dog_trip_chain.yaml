@@ -34,7 +34,20 @@ sequence:                      # parts play back to back; the dog and the treadm
   - transition:
       seconds: 3
       seed: 11
+      # Name concrete things (eyes, mouths, creatures) and the drawing style; "colors explode" melts it into blobs.
       prompt: >-
-        the psychedelic mural intensifies and transforms, colors explode into vivid neon, kaleidoscopic fractal
-        patterns bloom and multiply, eyes and spirals swirl faster, static camera
-  - segment: { seconds: 10 }
+        the psychedelic mural comes alive and grows even more intricate: dozens of eyes blink open, grinning mouths
+        with teeth, ears and noses sprout from the swirling patterns, fantastical creatures emerge and crawl across
+        the wall, many-eyed dragons, mushroom spirits, winged serpents, smiling suns and moons, paisley and fractal
+        shapes, bold black outlines, saturated neon colors, highly detailed cartoon illustration, static camera
+      negative: >-
+        blurry, soft focus, smooth gradients, abstract color blobs, melting liquid paint, washed out, low detail,
+        plain empty areas, camera movement, zoom, text, watermark, real people, dog
+  - segment:
+      seconds: 10
+      effects:                 # gentler, longer waves than segment 1 so the creatures, eyes and mouths stay readable
+        - liquid_warp: { amplitude: 6, scale: 0.003, period: 5 }
+        - breathe_zoom: { amount: 0.04, period: 2.5 }
+        - swirl: { strength: 0.4, radius: 0.3, period: 5 }
+        - hue_cycle: { period: 10 }
+        - saturation_pulse: { amount: 0.2, period: 2.5 }

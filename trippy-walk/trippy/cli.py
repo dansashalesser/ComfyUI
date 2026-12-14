@@ -19,9 +19,11 @@ WORKFLOWS = ROOT / "workflows"
 
 TRANSITION_DEFAULTS = {
     "seconds": 3,
-    "prompt": "the psychedelic mural intensifies and transforms, colors explode into vivid neon, kaleidoscopic fractal "
-              "patterns bloom and multiply, eyes and spirals swirl faster, static camera",
-    "negative": "camera movement, blurry, dull colors, desaturated, text, people, animals",
+    "prompt": "the psychedelic mural comes alive and grows even more intricate: eyes blink open, grinning mouths, ears "
+              "sprout from the patterns, fantastical creatures emerge, bold black outlines, saturated neon colors, "
+              "highly detailed cartoon illustration, static camera",
+    "negative": "blurry, smooth gradients, abstract color blobs, melting liquid paint, washed out, low detail, "
+                "camera movement, text, people",
     "size": 640,
     "seed": 11,
 }
