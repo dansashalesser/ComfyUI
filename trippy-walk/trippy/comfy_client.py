@@ -9,7 +9,8 @@ import numpy as np
 import requests
 from PIL import Image
 
-START_HINT = "cd ~/GitHub/dansasha/ComfyUI && .venv/bin/python main.py --listen 127.0.0.1 --port 8188"
+COMFY_DIR = Path(__file__).resolve().parents[2]  # trippy-walk lives inside the ComfyUI checkout
+START_HINT = f"cd {COMFY_DIR} && .venv/bin/python main.py --listen 127.0.0.1 --port 8188"
 
 
 class Comfy:

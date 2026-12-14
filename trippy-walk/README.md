@@ -8,17 +8,30 @@ Takes one image and makes a looping video out of **layers that each move differe
 | **Ground** (sidewalk band) | Procedural treadmill: a clean strip is made tileable and scrolled | seconds |
 | **Background** (mural) | `procedural` effects stack, or `ai` (Wan animates the mural first) with effects on top | seconds / one generation |
 
-Everything is local and free. ComfyUI (`~/GitHub/dansasha/ComfyUI`) does the AI work over its local HTTP API.
+Everything is local and free. It lives inside a ComfyUI fork; ComfyUI does the AI work over its local HTTP API.
+
+## Setup on a new machine (Apple Silicon or NVIDIA, Python 3.12, `uv`, `ffmpeg`)
+
+```bash
+git clone -b trippy-walk https://github.com/dansashalesser/ComfyUI.git && cd ComfyUI
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python torch torchvision torchaudio -r requirements.txt
+trippy-walk/scripts/download_models.sh          # ~20 GB, resumable
+(cd trippy-walk && uv sync)
+```
+
+Keeping up with ComfyUI: `git remote add upstream https://github.com/Comfy-Org/ComfyUI.git`, then `git fetch upstream && git merge upstream/master`.
 
 ## Run
 
+Commands below run from the ComfyUI checkout.
+
 1. Start ComfyUI (leave it running):
    ```bash
-   cd ~/GitHub/dansasha/ComfyUI && .venv/bin/python main.py --listen 127.0.0.1 --port 8188
+   .venv/bin/python main.py --listen 127.0.0.1 --port 8188
    ```
 2. Render a shot:
    ```bash
-   cd ~/GitHub/dansasha/trippy-walk && .venv/bin/python -m trippy.cli run shots/dog_trip.yaml
+   cd trippy-walk && .venv/bin/python -m trippy.cli run shots/dog_trip.yaml
    ```
    Output: `runs/dog_trip/final.mp4`. Add `--alpha` for the subject matte (`alpha.mp4`).
    `runs/dog_trip/subject/loop_preview.mp4` shows the dog loop and its mask side by side.
