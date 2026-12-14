@@ -1,0 +1,8 @@
+{
+  "1": {"class_type": "LoadImage", "inputs": {"image": "example.png"}, "_meta": {"title": "IN_image"}},
+  "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sam3.1_multiplex_fp16.safetensors"}, "_meta": {"title": "sam3"}},
+  "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "dog", "clip": ["2", 1]}, "_meta": {"title": "IN_mask_prompt"}},
+  "4": {"class_type": "SAM3_Detect", "inputs": {"model": ["2", 0], "image": ["1", 0], "conditioning": ["3", 0], "threshold": 0.5, "refine_iterations": 2, "individual_masks": false}, "_meta": {"title": "IN_detect"}},
+  "5": {"class_type": "MaskToImage", "inputs": {"mask": ["4", 0]}, "_meta": {"title": "mask_to_image"}},
+  "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0], "filename_prefix": "trippy/still_mask"}, "_meta": {"title": "OUT_mask"}}
+}

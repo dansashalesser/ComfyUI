@@ -1,0 +1,67 @@
+# trippy-walk
+
+Takes one image and makes a looping video out of **layers that each move differently**:
+
+| Layer | How it moves | Cost |
+|---|---|---|
+| **Subject** (e.g. the dog) | AI: Wan 2.2 TI2V-5B animates a crop around it, SAM3 cuts it out, the clip is turned into a seamless loop | one ~2 s generation, cached |
+| **Ground** (sidewalk band) | Procedural treadmill: a clean strip is made tileable and scrolled | seconds |
+| **Background** (mural) | `procedural` effects stack, or `ai` (Wan animates the mural first) with effects on top | seconds / one generation |
+
+Everything is local and free. ComfyUI (`~/GitHub/dansasha/ComfyUI`) does the AI work over its local HTTP API.
+
+## Run
+
+1. Start ComfyUI (leave it running):
+   ```bash
+   cd ~/GitHub/dansasha/ComfyUI && .venv/bin/python main.py --listen 127.0.0.1 --port 8188
+   ```
+2. Render a shot:
+   ```bash
+   cd ~/GitHub/dansasha/trippy-walk && .venv/bin/python -m trippy.cli run shots/dog_trip.yaml
+   ```
+   Output: `runs/dog_trip/final.mp4`. Add `--alpha` for the subject matte (`alpha.mp4`).
+   `runs/dog_trip/subject/loop_preview.mp4` shows the dog loop and its mask side by side.
+
+## Tweaking
+
+Edit `shots/dog_trip.yaml` (or copy it to a new shot). Only stages whose inputs changed re-run:
+
+| You change | What re-runs |
+|---|---|
+| `background.effects`, `ground.*`, `subject.loop.*`, `output.seconds` | composite only (seconds) |
+| `subject.prompt`, `subject.gen.*` (e.g. `seed`) | dog generation (minutes) + composite |
+| `input`, `subject.mask_prompt` | everything |
+| `background.mode: ai`, `background.ai.*` | AI background generation + composite |
+
+`--force subject` (or `prep`, `bg_ai`) redoes a stage even if it's cached.
+
+Timings on the M5 (32 GB): dog generation ~11 min (640×640, 49 frames, 20 steps at ~20 s/step), composite ~9 s.
+Cache keys depend on content, not the shot name, so a new shot can reuse an old dog by copying `runs/<old>/prep` and `runs/<old>/subject` into `runs/<new>/` (that's how `dog_trip_ai.yaml` was seeded).
+
+### Subject loop
+The 49 generated frames are drift-locked (dog pinned in place) and cut into the cleanest walk cycle.
+`loop.crossfade: 0` hard-cuts at the best-matching pose. Values above 0 blend the seam, but if the poses differ you get ghost legs.
+
+### AI background (`background.mode: ai`)
+Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default
+`background.ai.loop.mode: pingpong` plays it forward then backward, which is always seamless. `cut` looks for a
+repeating cycle instead and only suits motion that actually repeats. Change `background.ai.prompt` or `seed`
+for a different morph; the `effects` list still applies on top. See `shots/dog_trip_ai.yaml`.
+
+### Background effects
+Applied top to bottom. `period` is in seconds and gets snapped so the clip loops perfectly.
+
+- `liquid_warp: { amplitude, scale, period }`: flowing distortion (amplitude in px, scale = 1/wavelength)
+- `breathe_zoom: { amount, center: [x, y], period }`: in/out pulse
+- `swirl: { strength, radius, center: [x, y], period }`: twisting vortex (strength in radians)
+- `hue_cycle: { degrees, period }`: colors rotate through the spectrum
+- `saturation_pulse: { amount, period }`
+
+### Other images
+Any image with a subject in front of a background and a ground band works. Set `subject.mask_prompt` to what SAM3 should cut out ("cat", "person"), `subject.prompt` to the motion, and `ground.top` to where the ground starts (fraction of the height).
+
+## Layout
+- `trippy/`: pipeline (`prep` → `subject` → `background`/`ground` → `composite`), `cli.py` holds the defaults
+- `workflows/`: ComfyUI API graphs; inputs are patched by node title (`IN_*`), outputs read by title (`OUT_*`)
+- `runs/<shot>/`: cached stage outputs (gitignored)
