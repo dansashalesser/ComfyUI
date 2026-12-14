@@ -1,0 +1,40 @@
+# Chain: 10 s procedural -> 3 s AI transition that pushes the mural further out -> 10 s procedural on the new mural.
+# Only the transition costs AI time; each segment starts exactly where the previous part ended.
+
+input: inputs/dog_mural.webp
+output: { seconds: 10, fps: 24, width: 1512, height: 704 }
+
+subject:                       # AI-animated layer (Wan 2.2 5B) cut out with SAM3
+  mask_prompt: "dog"
+  prompt: >-
+    a small white dog walking steadily in place on a treadmill, side view, the dog keeps walking
+    with a natural trotting gait, legs moving, head bobbing slightly, static camera, the dog stays
+    in the center of the frame
+  negative: "camera movement, camera pan, dog leaving frame, dog turning around, extra legs, deformed, blurry, static, frozen"
+  crop_pad: 1.4                # crop size around the dog (1.0 = tight)
+  gen: { size: 640, frames: 49, steps: 20, cfg: 5.0, seed: 42 }   # ~2 s at 24 fps; change seed to re-roll
+  loop: { min_cycle_frames: 16, crossfade: 0 }   # 0 = hard cut at the best-matching pose; >0 blends but can ghost legs
+
+ground:                        # treadmill layer
+  top: 0.70                    # fraction of height where the sidewalk band starts
+  speed: 140                   # px/s scrolling left (snapped so the clip loops)
+
+background:
+  mode: procedural             # procedural | ai  (ai = Wan animates the mural first, effects below still apply)
+  ai: { prompt: "psychedelic mural, colors flowing and melting, patterns breathing and morphing, static camera", seed: 7 }
+  effects:                     # applied top to bottom; periods are seconds, snapped to divide the clip
+    - liquid_warp: { amplitude: 16, scale: 0.006, period: 5 }   # amplitude px, scale = 1/wavelength px
+    - breathe_zoom: { amount: 0.03, period: 2.5 }
+    - swirl: { strength: 0.6, radius: 0.25, period: 5 }
+    - hue_cycle: { period: 10 }
+    - saturation_pulse: { amount: 0.25, period: 2.5 }
+
+sequence:                      # parts play back to back; the dog and the treadmill run continuously across them
+  - segment: { seconds: 10 }   # uses background.effects above unless given its own `effects:` list
+  - transition:
+      seconds: 3
+      seed: 11
+      prompt: >-
+        the psychedelic mural intensifies and transforms, colors explode into vivid neon, kaleidoscopic fractal
+        patterns bloom and multiply, eyes and spirals swirl faster, static camera
+  - segment: { seconds: 10 }

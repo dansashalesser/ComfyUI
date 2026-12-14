@@ -37,10 +37,13 @@ def saturation_pulse(img, ctx, phase, amount=0.25, **_):
 
 
 def liquid_warp(img, ctx, phase, amplitude=12.0, scale=0.012, **_):
+    # Travelling waves minus their phase-0 shape, so the warp is zero at the start and end of every period.
     xx, yy = ctx["xx"], ctx["yy"]
     k = 2 * math.pi * scale
-    dx = amplitude * np.sin(k * yy + phase) + 0.5 * amplitude * np.sin(k * 0.6 * (xx + yy) - 2 * phase)
-    dy = amplitude * np.cos(k * xx - phase) + 0.5 * amplitude * np.sin(k * 0.8 * (xx - yy) + 2 * phase)
+    a, b = k * yy, k * 0.6 * (xx + yy)
+    c, d = k * xx, k * 0.8 * (xx - yy)
+    dx = amplitude * (np.sin(a + phase) - np.sin(a)) + 0.5 * amplitude * (np.sin(b - 2 * phase) - np.sin(b))
+    dy = amplitude * (np.cos(c - phase) - np.cos(c)) + 0.5 * amplitude * (np.sin(d + 2 * phase) - np.sin(d))
     return cv2.remap(img, xx + dx, yy + dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
@@ -61,6 +64,8 @@ def swirl(img, ctx, phase, strength=0.6, radius=0.25, center=(0.5, 0.35), **_):
     return cv2.remap(img, cx + c * dx - s * dy, cy + s * dx + c * dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
+# Every effect is the identity at phase 0, so a segment starts exactly on its base image and ends back on it.
+# That is what lets segments and AI transitions be chained without a visible cut.
 EFFECTS = {f.__name__: f for f in (hue_cycle, saturation_pulse, liquid_warp, breathe_zoom, swirl)}
 
 
@@ -82,25 +87,29 @@ def gen_dims(width, height, size):
     return max(32, round(width * scale / 32) * 32), max(32, round(height * scale / 32) * 32)
 
 
-def run_ai(cfg, comfy, prep, stage_dir):
-    acfg, gen = cfg["background"]["ai"], cfg["subject"]["gen"]
-    top = int(cfg["ground"]["top"] * prep["plate"].shape[0])
-    wall = prep["plate"][:top]
+def generate(comfy, wall, acfg, gen, length, label, stage_dir):
+    """Wan image-to-video from a wall image (uint8). Saves the raw frames to stage_dir/gen.npz."""
     gw, gh = gen_dims(wall.shape[1], wall.shape[0], acfg["size"])
-    name = comfy.upload(cv2.resize(wall, (gw, gh), interpolation=cv2.INTER_AREA), "trippy_bg_plate.png")
+    name = comfy.upload(cv2.resize(wall, (gw, gh), interpolation=cv2.INTER_AREA), f"trippy_{stage_dir.name}.png")
     out = comfy.run(
         WORKFLOWS / "i2v.api.json",
         {
             "IN_image": {"image": name},
             "IN_prompt": {"text": acfg["prompt"]},
             "IN_negative": {"text": acfg["negative"]},
-            "IN_latent": {"width": gw, "height": gh, "length": wan_length(acfg["frames"])},
+            "IN_latent": {"width": gw, "height": gh, "length": length},
             "IN_sampler": {"seed": acfg["seed"], "steps": gen["steps"], "cfg": gen["cfg"], "sampler_name": gen["sampler"]},
             "IN_shift": {"shift": gen["shift"]},
         },
-        label="AI background",
+        label=label,
     )
     np.savez_compressed(stage_dir / "gen.npz", frames=np.stack(out["OUT_frames"]))
+
+
+def run_ai(cfg, comfy, prep, stage_dir):
+    top = int(cfg["ground"]["top"] * prep["plate"].shape[0])
+    acfg = cfg["background"]["ai"]
+    generate(comfy, prep["plate"][:top], acfg, cfg["subject"]["gen"], wan_length(acfg["frames"]), "AI background", stage_dir)
 
 
 def build_ai(cfg, stage_dir):
@@ -117,24 +126,97 @@ def build_ai(cfg, stage_dir):
     return make_loop(frames, i, j, lcfg["crossfade"])
 
 
-class Background:
-    def __init__(self, cfg, plate, top, total_frames, ai_frames=None):
-        self.h, self.w = plate.shape[:2]
-        self.top = top
-        self.seconds = cfg["output"]["seconds"]
-        self.effects = parse_effects(cfg["background"]["effects"], self.seconds)
-        self.static = self._fill(plate[:top].astype(np.float32) / 255.0)
-        self.ai = fit_loop(ai_frames, total_frames, blend=True) if ai_frames is not None else None
-        yy, xx = np.mgrid[0:self.h, 0:self.w].astype(np.float32)
-        self.ctx = {"xx": xx, "yy": yy, "w": self.w, "h": self.h}
+class Canvas:
+    """Frame geometry shared by background parts: full frame size and the ground line."""
 
-    def _fill(self, wall):
-        """Wall resized to plate width, mirrored downward so warps near the ground line never pull in sidewalk."""
-        wall = cv2.resize(wall, (self.w, self.top), interpolation=cv2.INTER_LINEAR)
+    def __init__(self, h, w, top):
+        self.h, self.w, self.top = h, w, top
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        self.ctx = {"xx": xx, "yy": yy, "w": w, "h": h}
+
+    def fill(self, wall):
+        """Wall resized to frame width, mirrored downward so warps near the ground line never pull in sidewalk."""
+        wall = cv2.resize(wall.astype(np.float32), (self.w, self.top), interpolation=cv2.INTER_LINEAR)
         return cv2.copyMakeBorder(wall, 0, self.h - self.top, 0, 0, cv2.BORDER_REFLECT)
 
-    def frame(self, index, t):
-        img = self.static if self.ai is None else self._fill(self.ai[index % len(self.ai)])
+
+class Segment:
+    """Procedural effects on a still wall (or a looping AI wall) for a fixed number of frames."""
+
+    def __init__(self, canvas, wall, effects, seconds, fps, ai_frames=None):
+        self.canvas, self.fps = canvas, fps
+        self.frames = int(round(seconds * fps))
+        self.effects = parse_effects(effects, seconds)
+        self.static = canvas.fill(wall)
+        self.ai = fit_loop(ai_frames, self.frames, blend=True) if ai_frames is not None else None
+
+    def frame(self, index):
+        img = self.static if self.ai is None else self.canvas.fill(self.ai[index % len(self.ai)])
+        t = index / self.fps
         for effect, period, params in self.effects:
-            img = effect(img, self.ctx, 2 * math.pi * t / period, **params)
+            img = effect(img, self.canvas.ctx, 2 * math.pi * t / period, **params)
         return img
+
+    def end_wall(self):
+        """The wall as it would look on the frame after this segment: where the next part must start."""
+        return self.frame(self.frames)[:self.canvas.top]
+
+
+def smoothstep(u):
+    u = min(max(u, 0.0), 1.0)
+    return u * u * (3 - 2 * u)
+
+
+def skip_opening_pop(ai_frames, look=6, factor=2.5):
+    """Wan often holds the input image for a few frames, then jumps to its own take. Start after that jump."""
+    steps = np.abs(np.diff(ai_frames, axis=0)).mean(axis=(1, 2, 3))
+    k = int(np.argmax(steps[:look]))
+    return k + 1 if steps[k] > factor * np.median(steps) else 0
+
+
+class Transition:
+    """AI frames that grow out of the previous part's last wall. Frame `frames` is the wall the next part starts on.
+
+    The AI clip is played on an ease-in/ease-out curve, so the morph starts gently and settles before the next
+    segment (whose effects also start from rest), and it dissolves in from the exact start image.
+    """
+
+    def __init__(self, canvas, start_wall, ai_frames, seconds, fps, dissolve=0.5):
+        self.canvas = canvas
+        self.frames = int(round(seconds * fps))
+        self.start = canvas.fill(start_wall)
+        self.ai = ai_frames[skip_opening_pop(ai_frames):]
+        self.dissolve = max(1, int(round(dissolve * fps)))
+
+    def frame(self, index):
+        pos = smoothstep(index / self.frames) * (len(self.ai) - 1)
+        a = int(pos)
+        w = pos - a
+        img = self.ai[a] if w == 0 else (1 - w) * self.ai[a] + w * self.ai[min(a + 1, len(self.ai) - 1)]
+        img = self.canvas.fill(img)
+        mix = smoothstep(index / self.dissolve)
+        return img if mix >= 1 else (1 - mix) * self.start + mix * img
+
+    def end_wall(self):
+        return self.frame(self.frames)[:self.canvas.top]
+
+
+class Timeline:
+    """Background parts played back to back."""
+
+    def __init__(self, parts):
+        self.parts = parts
+        self.total = sum(p.frames for p in parts)
+
+    def frame(self, index):
+        for part in self.parts:
+            if index < part.frames:
+                return part.frame(index)
+            index -= part.frames
+        raise IndexError(index)
+
+
+def transition_length(seconds, fps):
+    """Wan length (4k+1) that covers the transition plus the frame the next segment starts on."""
+    n = int(round(seconds * fps))
+    return 4 * math.ceil(n / 4) + 1

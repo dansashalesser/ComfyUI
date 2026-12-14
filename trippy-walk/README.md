@@ -56,6 +56,21 @@ Cache keys depend on content, not the shot name, so a new shot can reuse an old 
 The 49 generated frames are drift-locked (dog pinned in place) and cut into the cleanest walk cycle.
 `loop.crossfade: 0` hard-cuts at the best-matching pose. Values above 0 blend the seam, but if the poses differ you get ghost legs.
 
+### Sequences: diverse backgrounds with little AI time
+Add a `sequence:` list to chain parts back to back (see `shots/dog_trip_chain.yaml`):
+
+```yaml
+sequence:
+  - segment: { seconds: 10 }                          # procedural effects on the current mural
+  - transition: { seconds: 3, prompt: "...", seed: 11 }  # Wan grows a new mural out of the last one
+  - segment: { seconds: 10, effects: [...] }           # optional own effects list
+```
+
+Every effect is the identity at the start and end of its period. So a segment begins exactly on its base image
+and finishes back on it, the transition starts from that image, and the next segment starts on the transition's
+last frame. No visible cuts. The dog and the treadmill run continuously across all parts. Only transitions cost
+AI time (~10 min for 3 s), each cached as `transition_<n>`. Add more segment/transition pairs to keep evolving.
+
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default
 `background.ai.loop.mode: pingpong` plays it forward then backward, which is always seamless. `cut` looks for a

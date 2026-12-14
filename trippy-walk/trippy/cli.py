@@ -1,9 +1,11 @@
 """trippy run shots/<shot>.yaml — render a layered video, re-running only the stages whose inputs changed."""
 import argparse
 import copy
+import hashlib
 import time
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from . import background as bg_mod
@@ -14,6 +16,15 @@ from .ground import Ground
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / "workflows"
+
+TRANSITION_DEFAULTS = {
+    "seconds": 3,
+    "prompt": "the psychedelic mural intensifies and transforms, colors explode into vivid neon, kaleidoscopic fractal "
+              "patterns bloom and multiply, eyes and spirals swirl faster, static camera",
+    "negative": "camera movement, blurry, dull colors, desaturated, text, people, animals",
+    "size": 640,
+    "seed": 11,
+}
 
 DEFAULTS = {
     "output": {"seconds": 10, "fps": 24, "width": 1512, "height": 704},
@@ -94,31 +105,72 @@ def cmd_run(args):
     mark_fresh(d, subject_key)
     subject = subject_mod.build(cfg, d)
 
-    ai_frames = None
-    if cfg["background"]["mode"] == "ai":
-        gen = cfg["subject"]["gen"]
-        ai_key = make_key(prep_key, {k: v for k, v in cfg["background"]["ai"].items() if k != "loop"}, cfg["ground"]["top"],
-                          [gen["steps"], gen["cfg"], gen["shift"], gen["sampler"]], wf_hash("i2v.api.json"))
-        d, fresh = stage("bg_ai", run_dir, ai_key, forced)
-        if not fresh:
-            bg_mod.run_ai(cfg, get_comfy(), prep, d)
-        mark_fresh(d, ai_key)
-        ai_frames = bg_mod.build_ai(cfg, d)
-    elif cfg["background"]["mode"] != "procedural":
-        raise SystemExit(f"background.mode must be 'procedural' or 'ai', got {cfg['background']['mode']!r}")
+    h, w = prep["image"].shape[:2]
+    gtop = int(cfg["ground"]["top"] * h)
+    canvas = bg_mod.Canvas(h, w, gtop)
+    plate_wall = prep["plate"][:gtop].astype(np.float32) / 255.0
+    sequence = cfg.get("sequence")
+
+    if sequence:
+        timeline = build_sequence(cfg, canvas, plate_wall, run_dir, forced, get_comfy)
+    else:
+        ai_frames = None
+        if cfg["background"]["mode"] == "ai":
+            ai_key = make_key(prep_key, {k: v for k, v in cfg["background"]["ai"].items() if k != "loop"}, cfg["ground"]["top"],
+                              gen_params(cfg), wf_hash("i2v.api.json"))
+            d, fresh = stage("bg_ai", run_dir, ai_key, forced)
+            if not fresh:
+                bg_mod.run_ai(cfg, get_comfy(), prep, d)
+            mark_fresh(d, ai_key)
+            ai_frames = bg_mod.build_ai(cfg, d)
+        elif cfg["background"]["mode"] != "procedural":
+            raise SystemExit(f"background.mode must be 'procedural' or 'ai', got {cfg['background']['mode']!r}")
+        timeline = bg_mod.Timeline([bg_mod.Segment(canvas, plate_wall, cfg["background"]["effects"], out["seconds"], out["fps"], ai_frames)])
 
     print("[composite] rendering", flush=True)
     t0 = time.monotonic()
-    h, w = prep["image"].shape[:2]
-    gtop = int(cfg["ground"]["top"] * h)
-    total = int(round(out["fps"] * out["seconds"]))
-    background = bg_mod.Background(cfg, prep["plate"], gtop, total, ai_frames)
-    ground = Ground(prep["plate"], gtop, prep["bbox"], cfg["ground"]["speed"], out["seconds"])
+    ground = Ground(prep["plate"], gtop, prep["bbox"], cfg["ground"]["speed"], timeline.total / out["fps"])
     print(f"  [ground] tile {ground.tile_w}px (repeat {ground.period or 'none'}), speed {ground.speed:.1f}px/s", flush=True)
     final = run_dir / "final.mp4"
-    frames = composite.render(cfg, prep, subject, background, ground, final, run_dir / "alpha.mp4" if args.alpha else None)
-    print(f"  [composite] {frames} frames in {time.monotonic() - t0:.0f}s", flush=True)
+    frames = composite.render(cfg, prep, subject, timeline, gtop, ground, final,
+                              run_dir / "alpha.mp4" if args.alpha else None, loop_whole=not sequence)
+    print(f"  [composite] {frames} frames ({frames / out['fps']:.1f}s) in {time.monotonic() - t0:.0f}s", flush=True)
     print(f"\nDone in {time.monotonic() - started:.0f}s -> {final}")
+
+
+def gen_params(cfg):
+    """The Wan sampler settings shared by every background generation."""
+    gen = cfg["subject"]["gen"]
+    return [gen["steps"], gen["cfg"], gen["shift"], gen["sampler"]]
+
+
+def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
+    """Chain segments and AI transitions. Each part starts on the wall the previous one ended on."""
+    fps = cfg["output"]["fps"]
+    parts = []
+    for n, item in enumerate(cfg["sequence"], start=1):
+        (kind, opts), = item.items()
+        opts = opts or {}
+        if kind == "segment":
+            part = bg_mod.Segment(canvas, wall, opts.get("effects", cfg["background"]["effects"]),
+                                  opts.get("seconds", cfg["output"]["seconds"]), fps)
+        elif kind == "transition":
+            tcfg = merge(TRANSITION_DEFAULTS, opts)
+            start = (np.clip(wall, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+            length = bg_mod.transition_length(tcfg["seconds"], fps)
+            key = make_key(hashlib.sha256(start.tobytes()).hexdigest(), tcfg, length, gen_params(cfg), wf_hash("i2v.api.json"))
+            d, fresh = stage(f"transition_{n}", run_dir, key, forced)
+            if not fresh:
+                bg_mod.generate(get_comfy(), start, tcfg, cfg["subject"]["gen"], length, f"AI transition {n}", d)
+            mark_fresh(d, key)
+            ai = np.load(d / "gen.npz")["frames"].astype(np.float32) / 255.0
+            part = bg_mod.Transition(canvas, wall, ai, tcfg["seconds"], fps)
+        else:
+            raise SystemExit(f"sequence items must be 'segment' or 'transition', got {kind!r}")
+        print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
+        parts.append(part)
+        wall = part.end_wall()
+    return bg_mod.Timeline(parts)
 
 
 def main():
@@ -126,7 +178,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="render a shot")
     r.add_argument("shot", help="path to a shot YAML, e.g. shots/dog_trip.yaml")
-    r.add_argument("--force", default="", help="comma-separated stages to redo even if cached: prep,subject,bg_ai")
+    r.add_argument("--force", default="", help="comma-separated stages to redo even if cached: prep,subject,bg_ai,transition_<n>")
     r.add_argument("--comfy", default="http://127.0.0.1:8188", help="ComfyUI server URL")
     r.add_argument("--alpha", action="store_true", help="also write runs/<shot>/alpha.mp4 (subject matte)")
     args = ap.parse_args()

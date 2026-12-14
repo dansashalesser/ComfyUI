@@ -1,8 +1,7 @@
 """Offline checks for the procedural layers and loop maths (no ComfyUI needed)."""
 import numpy as np
 
-from trippy.background import Background, snap_period
-from trippy.cli import DEFAULTS, merge
+from trippy.background import Canvas, Segment, Timeline, Transition, snap_period, transition_length
 from trippy.ground import Ground
 from trippy.loop import find_loop, fit_loop, loop_features, make_loop, pingpong
 
@@ -20,13 +19,34 @@ def test_snap_period_divides_clip():
     assert snap_period(25.0, 10) == 10
 
 
-def test_background_loops():
-    cfg = merge(DEFAULTS, {"output": {"seconds": 4}, "background": {"effects": [
-        {"liquid_warp": {"period": 1.7}}, {"swirl": {"period": 3}}, {"hue_cycle": {"period": 4}},
-        {"breathe_zoom": {"period": 1}}, {"saturation_pulse": {"period": 2}}]}})
-    bg = Background(cfg, synthetic_plate(), 140, total_frames=96)
-    assert np.abs(bg.frame(0, 0.0) - bg.frame(96, 4.0)).max() < 1e-3
-    assert np.abs(bg.frame(0, 0.0) - bg.frame(30, 1.25)).max() > 0.05
+ALL_EFFECTS = [{"liquid_warp": {"period": 1.7}}, {"swirl": {"period": 3}}, {"hue_cycle": {"period": 4}},
+               {"breathe_zoom": {"period": 1}}, {"saturation_pulse": {"period": 2}}]
+
+
+def wall_and_canvas():
+    plate = synthetic_plate()
+    return Canvas(200, 600, 140), plate[:140].astype(np.float32) / 255.0
+
+
+def test_segment_starts_and_ends_on_its_base():
+    canvas, wall = wall_and_canvas()
+    seg = Segment(canvas, wall, ALL_EFFECTS, seconds=4, fps=24)
+    assert np.abs(seg.frame(0)[:140] - wall).max() < 1e-3          # identity at the start...
+    assert np.abs(seg.end_wall() - wall).max() < 1e-3               # ...and after the last frame
+    assert np.abs(seg.frame(30)[:140] - wall).max() > 0.05          # but clearly moving in between
+
+
+def test_chain_has_no_jump_at_the_joins():
+    canvas, wall = wall_and_canvas()
+    seg_a = Segment(canvas, wall, ALL_EFFECTS, seconds=2, fps=24)
+    n = transition_length(1, 24)
+    ai = np.stack([np.clip(wall * (1 + 0.02 * k), 0, 1) for k in range(n)]).astype(np.float32)  # fake AI drift
+    trans = Transition(canvas, seg_a.end_wall(), ai, seconds=1, fps=24)
+    seg_b = Segment(canvas, trans.end_wall(), ALL_EFFECTS, seconds=2, fps=24)
+    tl = Timeline([seg_a, trans, seg_b])
+    assert tl.total == 48 + 24 + 48
+    assert np.abs(tl.frame(48) - seg_a.frame(48)).max() < 1e-3      # transition starts where A would continue
+    assert np.abs(tl.frame(72) - trans.frame(24)).max() < 1e-3      # B starts where the transition ends
 
 
 def test_ground_tile_and_loop():

@@ -17,11 +17,15 @@ def contact_shadow(shape, bbox, strength, blur):
     return cv2.GaussianBlur(shadow, (k, k), 0) * strength
 
 
-def subject_layers(subject, total_frames, erode, feather):
-    """Loop stretched to tile the clip, scaled back to the crop size, with a clean feathered alpha."""
+def subject_layers(subject, total_frames, erode, feather, fit):
+    """Subject loop scaled back to the crop size, with a clean feathered alpha.
+
+    fit=True stretches the loop to tile the clip exactly, so the whole video loops.
+    """
     left, top, side = subject["crop"]
     clip = np.concatenate([subject["frames"], subject["masks"][..., None]], axis=-1)
-    clip = fit_loop(clip, total_frames)
+    if fit:
+        clip = fit_loop(clip, total_frames)
     kernel = np.ones((3, 3), np.uint8)
     rgb, alpha = [], []
     for f in clip:
@@ -36,20 +40,19 @@ def subject_layers(subject, total_frames, erode, feather):
     return (left, top, side), rgb, alpha
 
 
-def render(cfg, prep, subject, background, ground, out_path, alpha_path=None):
-    fps, seconds = cfg["output"]["fps"], cfg["output"]["seconds"]
-    total = int(round(fps * seconds))
+def render(cfg, prep, subject, timeline, gtop, ground, out_path, alpha_path=None, loop_whole=True):
+    fps = cfg["output"]["fps"]
+    total = timeline.total
     h, w = prep["image"].shape[:2]
-    gtop = background.top
     ccfg = cfg["composite"]
     shadow = contact_shadow((h, w), prep["bbox"], ccfg["shadow_strength"], ccfg["shadow_blur"])[gtop:, :, None]
-    (left, top, side), rgb, alpha = subject_layers(subject, total, ccfg["matte_erode"], ccfg["matte_feather"])
+    (left, top, side), rgb, alpha = subject_layers(subject, total, ccfg["matte_erode"], ccfg["matte_feather"], loop_whole)
 
     writer = VideoWriter(out_path, w, h, fps)
     alpha_writer = VideoWriter(alpha_path, w, h, fps) if alpha_path else None
     for f in range(total):
         t = f / fps
-        frame = background.frame(f, t).copy()
+        frame = timeline.frame(f).copy()
         frame[gtop:] = ground.frame(t) * (1 - shadow)
         k = f % len(rgb)
         region = frame[top:top + side, left:left + side]
