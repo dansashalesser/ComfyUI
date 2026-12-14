@@ -1,0 +1,27 @@
+[project]
+name = "trippy-walk"
+version = "0.1.0"
+description = "Layered image-to-video: AI-animated subject, procedural treadmill ground, psychedelic background. Drives a local ComfyUI."
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "numpy>=1.26",
+    "opencv-contrib-python-headless>=4.9",
+    "pillow>=10.1",
+    "pyyaml>=6.0",
+    "requests>=2.31",
+]
+
+[project.scripts]
+trippy = "trippy.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["trippy"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

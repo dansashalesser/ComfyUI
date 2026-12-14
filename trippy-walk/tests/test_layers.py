@@ -1,0 +1,58 @@
+"""Offline checks for the procedural layers and loop maths (no ComfyUI needed)."""
+import numpy as np
+
+from trippy.background import Background, snap_period
+from trippy.cli import DEFAULTS, merge
+from trippy.ground import Ground
+from trippy.loop import find_loop, fit_loop, loop_features, make_loop, pingpong
+
+
+def synthetic_plate(h=200, w=600, top=140):
+    rng = np.random.default_rng(0)
+    plate = (rng.random((h, w, 3)) * 255).astype(np.uint8)
+    for x in range(0, w, 50):  # slab joints every 50 px in the ground band
+        plate[top:, x:x + 2] = 20
+    return plate
+
+
+def test_snap_period_divides_clip():
+    assert snap_period(3.0, 10) == 10 / 3
+    assert snap_period(25.0, 10) == 10
+
+
+def test_background_loops():
+    cfg = merge(DEFAULTS, {"output": {"seconds": 4}, "background": {"effects": [
+        {"liquid_warp": {"period": 1.7}}, {"swirl": {"period": 3}}, {"hue_cycle": {"period": 4}},
+        {"breathe_zoom": {"period": 1}}, {"saturation_pulse": {"period": 2}}]}})
+    bg = Background(cfg, synthetic_plate(), 140, total_frames=96)
+    assert np.abs(bg.frame(0, 0.0) - bg.frame(96, 4.0)).max() < 1e-3
+    assert np.abs(bg.frame(0, 0.0) - bg.frame(30, 1.25)).max() > 0.05
+
+
+def test_ground_tile_and_loop():
+    g = Ground(synthetic_plate(), 140, subject_bbox=[250, 50, 350, 150], speed=120, seconds=4)
+    assert g.period == 50 and g.tile_w % 50 == 0
+    assert np.abs(g.frame(0.0) - g.frame(4.0)).max() < 1e-5
+
+
+def test_find_and_make_loop():
+    n, period = 40, 12
+    t = np.arange(n)
+    frames = np.stack([np.full((8, 8, 3), 0.5 + 0.4 * np.sin(2 * np.pi * k / period)) for k in t]).astype(np.float32)
+    i, j = find_loop(loop_features(frames), min_gap=10)
+    assert (j - i) % period == 0
+    seq = make_loop(frames, i, j, crossfade=4)
+    assert len(seq) == j - i
+    assert len(fit_loop(seq, 240)) in {d for d in range(1, 241) if 240 % d == 0}
+
+
+def test_nearest_fit_never_blends_frames():
+    seq = np.arange(47, dtype=np.float32)[:, None]
+    out = fit_loop(seq, 240)
+    assert len(out) == 48 and set(out.ravel()) <= set(seq.ravel())
+
+
+def test_pingpong_is_seamless():
+    clip = np.arange(5, dtype=np.float32)
+    pp = pingpong(clip)
+    assert list(pp) == [0, 1, 2, 3, 4, 3, 2, 1]  # next cycle restarts at 0, one step from the last frame

@@ -1,0 +1,19 @@
+{
+  "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan2.2_ti2v_5B_fp16.safetensors", "weight_dtype": "default"}, "_meta": {"title": "wan_model"}},
+  "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan", "device": "default"}, "_meta": {"title": "wan_text_encoder"}},
+  "3": {"class_type": "VAELoader", "inputs": {"vae_name": "wan2.2_vae.safetensors"}, "_meta": {"title": "wan_vae"}},
+  "4": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": 8.0}, "_meta": {"title": "IN_shift"}},
+  "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}, "_meta": {"title": "IN_prompt"}},
+  "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}, "_meta": {"title": "IN_negative"}},
+  "7": {"class_type": "LoadImage", "inputs": {"image": "example.png"}, "_meta": {"title": "IN_image"}},
+  "8": {"class_type": "Wan22ImageToVideoLatent", "inputs": {"vae": ["3", 0], "width": 640, "height": 640, "length": 49, "batch_size": 1, "start_image": ["7", 0]}, "_meta": {"title": "IN_latent"}},
+  "9": {"class_type": "KSampler", "inputs": {"model": ["4", 0], "seed": 42, "steps": 20, "cfg": 5.0, "sampler_name": "uni_pc", "scheduler": "simple", "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["8", 0], "denoise": 1.0}, "_meta": {"title": "IN_sampler"}},
+  "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["3", 0]}, "_meta": {"title": "decode"}},
+  "11": {"class_type": "SaveImage", "inputs": {"images": ["10", 0], "filename_prefix": "trippy/subject_frames"}, "_meta": {"title": "OUT_frames"}},
+  "12": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sam3.1_multiplex_fp16.safetensors"}, "_meta": {"title": "sam3"}},
+  "13": {"class_type": "CLIPTextEncode", "inputs": {"text": "dog", "clip": ["12", 1]}, "_meta": {"title": "IN_mask_prompt"}},
+  "14": {"class_type": "SAM3_VideoTrack", "inputs": {"images": ["10", 0], "model": ["12", 0], "conditioning": ["13", 0], "detection_threshold": 0.5, "max_objects": 1, "detect_interval": 1}, "_meta": {"title": "IN_track"}},
+  "15": {"class_type": "SAM3_TrackToMask", "inputs": {"track_data": ["14", 0], "object_indices": ""}, "_meta": {"title": "track_to_mask"}},
+  "16": {"class_type": "MaskToImage", "inputs": {"mask": ["15", 0]}, "_meta": {"title": "mask_to_image"}},
+  "17": {"class_type": "SaveImage", "inputs": {"images": ["16", 0], "filename_prefix": "trippy/subject_masks"}, "_meta": {"title": "OUT_masks"}}
+}
