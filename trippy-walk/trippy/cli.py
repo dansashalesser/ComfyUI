@@ -53,6 +53,7 @@ DEFAULTS = {
         },
         "effects": [],
         "styles": {},  # named effect lists, picked per segment with `style:` or by random_sequence
+        "grade": {"strength": 0.0},  # sequences: pull each part's brightness/colour back toward the input (0 = off)
     },
     "composite": {"shadow_strength": 0.35, "shadow_blur": 31, "matte_erode": 1, "matte_feather": 1.2},
 }
@@ -223,6 +224,8 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
     fps = cfg["output"]["fps"]
     parts = []
     count = 0
+    ref = bg_mod.wall_stats(wall)  # the input mural's look: what grading and normalisation aim for
+    grade = float(cfg["background"]["grade"]["strength"])
     for n, item in enumerate(cfg["sequence"], start=1):
         (kind, opts), = item.items()
         opts = opts or {}
@@ -231,7 +234,10 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
         elif kind == "transition":
             count += 1
             tcfg = merge(TRANSITION_DEFAULTS, opts)
-            start = (np.clip(wall, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+            # normalize: feed Wan a start image pulled back to the input's brightness/colour, so the slight darkening
+            # of each AI pass doesn't compound over a long chain. Not part of the key itself: the start image is.
+            source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else wall
+            start = (np.clip(source, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
             length = bg_mod.transition_length(tcfg["seconds"], fps)
             key = make_key(hashlib.sha256(start.tobytes()).hexdigest(), tcfg, length, gen_params(cfg), wf_hash("i2v.api.json"))
             d = ROOT / "runs" / "_transitions" / key
@@ -246,8 +252,9 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
         else:
             raise SystemExit(f"sequence items must be 'segment' or 'transition', got {kind!r}")
         print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
-        parts.append(part)
-        wall = part.end_wall()
+        end = part.end_wall()
+        parts.append(bg_mod.Graded(part, ref, wall, end, grade, ease=kind == "transition") if grade > 0 else part)
+        wall = end
     return bg_mod.Timeline(parts)
 
 

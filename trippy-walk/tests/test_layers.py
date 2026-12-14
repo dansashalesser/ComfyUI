@@ -1,7 +1,7 @@
 """Offline checks for the procedural layers and loop maths (no ComfyUI needed)."""
 import numpy as np
 
-from trippy.background import Canvas, Segment, Timeline, Transition, snap_period, transition_length
+from trippy.background import Graded, match_stats, wall_stats, Canvas, Segment, Timeline, Transition, snap_period, transition_length
 from trippy.ground import Ground
 from trippy.loop import find_loop, fit_loop, loop_features, make_loop, pingpong
 
@@ -91,3 +91,28 @@ def test_random_sequence_fills_total_with_bounded_segments():
     assert abs(total - 120) < 1e-9
     assert seq == random_sequence(rcfg)                               # same seed, same video
     assert seq != random_sequence({**rcfg, "seed": 4})
+
+
+def test_grade_brightens_dark_toward_reference_and_keeps_black():
+    canvas, wall = wall_and_canvas()
+    dark = wall * 0.35
+    out = match_stats(dark, wall_stats(dark), wall_stats(wall))
+    assert abs(wall_stats(out)[0] - wall_stats(wall)[0]) < abs(wall_stats(dark)[0] - wall_stats(wall)[0]) / 3
+    assert match_stats(np.zeros_like(wall), wall_stats(dark), wall_stats(wall)).max() < 1e-3
+
+
+def test_graded_chain_is_continuous_at_the_joins():
+    canvas, wall = wall_and_canvas()
+    ref = wall_stats(wall)
+    seg_a = Segment(canvas, wall, ALL_EFFECTS, seconds=2, fps=24)
+    n = transition_length(1, 24)
+    ai = np.stack([np.clip(wall * (1 - 0.02 * k), 0, 1) * 255 + 0.5 for k in range(n)]).astype(np.uint8)  # darkening
+    trans = Transition(canvas, seg_a.end_wall(), ai, seconds=1, fps=24)
+    seg_b = Segment(canvas, trans.end_wall(), ALL_EFFECTS, seconds=2, fps=24)
+    parts = [Graded(seg_a, ref, wall, seg_a.end_wall(), 1.0, ease=False),
+             Graded(trans, ref, seg_a.end_wall(), trans.end_wall(), 1.0),
+             Graded(seg_b, ref, trans.end_wall(), seg_b.end_wall(), 1.0, ease=False)]
+    tl = Timeline(parts)
+    assert np.abs(tl.frame(48) - parts[0].frame(48)).max() < 5e-3   # graded A would continue into graded transition
+    assert np.abs(tl.frame(72) - parts[1].frame(24)).max() < 5e-3   # graded transition ends where graded B starts
+    assert wall_stats(tl.frame(72)[:140])[0] > wall_stats(trans.end_wall())[0] + 3  # and B is brighter than raw

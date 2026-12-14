@@ -31,6 +31,7 @@ background:
     - hue_cycle: { period: 10 }
     - saturation_pulse: { amount: 0.25, period: 2.5 }
 
+  grade: { strength: 1.0 }     # pull each part's brightness/colour back toward the input mural (render-only, free)
   styles:                      # named effect lists that segments pick from
     hard:                      # strong, tight ripples: the mural melts and churns
       - liquid_warp: { amplitude: 16, scale: 0.006, period: 5 }

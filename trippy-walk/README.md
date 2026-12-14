@@ -79,6 +79,13 @@ under `background.styles`) and a pool of transition `prompts`. Segment lengths, 
 are drawn from the seed; the expanded plan is printed and saved to `runs/<shot>/sequence.yaml`. Preview it with
 `--dry-run`, which runs nothing. Rendering cost ≈ number of transitions × 13 min.
 
+**Long chains get darker:** each Wan pass darkens a little and it compounds. Two fixes:
+- `background.grade: { strength: 1.0 }`: render-only, free. Each part's brightness and colour is eased back toward
+  the input mural. Can't recover detail already crushed to black.
+- `transition: { normalize: true }` (plus "dark, black background" in the negative): Wan gets a start image pulled
+  back to the input's look, so the darkening never compounds. Costs regenerating the transitions. See
+  `shots/dog_trip_2min_bright.yaml`.
+
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default
 `background.ai.loop.mode: pingpong` plays it forward then backward, which is always seamless. `cut` looks for a

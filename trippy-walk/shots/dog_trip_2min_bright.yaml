@@ -1,0 +1,88 @@
+# dog_trip_2min with the darkening fixed at the source. Same seed, so same timing, styles and prompts, but before each
+# AI transition the start image is pulled back to the input mural's brightness and colour (`normalize: true`), and
+# the negative prompt steers away from dark scenes. Each Wan pass darkens a little; without this it compounds.
+# Preview the plan without rendering:  .venv/bin/python -m trippy.cli run shots/dog_trip_2min_bright.yaml --dry-run
+
+input: inputs/dog_mural.webp
+output: { seconds: 10, fps: 24, width: 1512, height: 704 }
+
+subject:                       # AI-animated layer (Wan 2.2 5B) cut out with SAM3
+  mask_prompt: "dog"
+  prompt: >-
+    a small white dog walking steadily in place on a treadmill, side view, the dog keeps walking
+    with a natural trotting gait, legs moving, head bobbing slightly, static camera, the dog stays
+    in the center of the frame
+  negative: "camera movement, camera pan, dog leaving frame, dog turning around, extra legs, deformed, blurry, static, frozen"
+  crop_pad: 1.4                # crop size around the dog (1.0 = tight)
+  gen: { size: 640, frames: 49, steps: 20, cfg: 5.0, seed: 42 }   # ~2 s at 24 fps; change seed to re-roll
+  loop: { min_cycle_frames: 16, crossfade: 0 }   # 0 = hard cut at the best-matching pose; >0 blends but can ghost legs
+
+ground:                        # treadmill layer
+  top: 0.70                    # fraction of height where the sidewalk band starts
+  speed: 140                   # px/s scrolling left (snapped so the clip loops)
+
+background:
+  mode: procedural             # procedural | ai  (ai = Wan animates the mural first, effects below still apply)
+  ai: { prompt: "psychedelic mural, colors flowing and melting, patterns breathing and morphing, static camera", seed: 7 }
+  effects:                     # applied top to bottom; periods are seconds, snapped to divide the clip
+    - liquid_warp: { amplitude: 16, scale: 0.006, period: 5 }   # amplitude px, scale = 1/wavelength px
+    - breathe_zoom: { amount: 0.03, period: 2.5 }
+    - swirl: { strength: 0.6, radius: 0.25, period: 5 }
+    - hue_cycle: { period: 10 }
+    - saturation_pulse: { amount: 0.25, period: 2.5 }
+
+  grade: { strength: 1.0 }     # pull each part's brightness/colour back toward the input mural (render-only, free)
+  styles:                      # named effect lists that segments pick from
+    hard:                      # strong, tight ripples: the mural melts and churns
+      - liquid_warp: { amplitude: 16, scale: 0.006, period: 5 }
+      - breathe_zoom: { amount: 0.03, period: 2.5 }
+      - swirl: { strength: 0.6, radius: 0.25, period: 5 }
+      - hue_cycle: { period: 10 }
+      - saturation_pulse: { amount: 0.25, period: 2.5 }
+    soft:                      # long, gentle waves: creatures, eyes and mouths stay readable
+      - liquid_warp: { amplitude: 6, scale: 0.003, period: 5 }
+      - breathe_zoom: { amount: 0.04, period: 2.5 }
+      - swirl: { strength: 0.4, radius: 0.3, period: 5 }
+      - hue_cycle: { period: 10 }
+      - saturation_pulse: { amount: 0.2, period: 2.5 }
+
+random_sequence:
+  seed: 2026                   # same seed = same video; change it to re-roll timing, styles, prompts and AI seeds
+  total_seconds: 120
+  segment_seconds: [5, 15]     # each procedural stretch between AI transitions
+  step: 0.5                    # lengths are multiples of this
+  styles: [hard, soft]         # picked at random per segment
+  transition:
+    seconds: 3
+    normalize: true            # feed Wan a start image at the input's brightness/colour so darkening can't compound
+    negative: >-
+      blurry, soft focus, smooth gradients, abstract color blobs, melting liquid paint, washed out, low detail,
+      plain empty areas, dark, dim, night, black background, heavy shadows, underexposed, camera movement, zoom,
+      text, watermark, real people, dog
+  prompts:                     # dealt out at random, no repeat until all are used
+    - >-
+      the psychedelic mural comes alive and grows even more intricate: dozens of eyes blink open, grinning mouths
+      with teeth, ears and noses sprout from the swirling patterns, fantastical creatures emerge and crawl across
+      the wall, many-eyed dragons, mushroom spirits, winged serpents, smiling suns and moons, paisley and fractal
+      shapes, bold black outlines, saturated neon colors, highly detailed cartoon illustration, static camera
+    - >-
+      the mural transforms into a crowded psychedelic jungle of strange creatures: grinning cats with spiral eyes,
+      long-necked giraffe-serpents, frogs with many eyes, toothy flowers with tongues, giant ears and lips growing
+      from vines, bold black outlines, vivid neon colors, intricate detailed cartoon illustration, static camera
+    - >-
+      the wall erupts into a psychedelic underwater dreamscape: octopuses with human eyes on every tentacle,
+      jellyfish with smiling faces, fish with teeth and wings, coral shaped like hands and ears, bubbles with eyes
+      inside, bold black outlines, glowing neon colors, highly detailed cartoon illustration, static camera
+    - >-
+      the mural becomes a cosmic psychedelic carnival: grinning moons wearing crowns, winking planets, a giant eye
+      in the center surrounded by mouths, dancing mushroom people, elephants with butterfly wings, stars with
+      faces, bold black outlines, saturated neon colors, intricate detailed cartoon illustration, static camera
+    - >-
+      the wall morphs into a psychedelic tapestry of masks and faces: tribal masks with spinning eyes, open mouths
+      full of tiny teeth, ears and noses repeating in kaleidoscopic patterns, horned creatures peeking out, snakes
+      weaving through, bold black outlines, vivid neon colors, highly detailed cartoon illustration, static camera
+    - >-
+      the mural fills with a parade of fantastical beasts: a many-eyed dragon coiling across the wall, owls with
+      third eyes, smiling sunflowers with teeth, rabbits with antlers, floating hands with eyes in their palms,
+      paisley and fractal shapes, bold black outlines, saturated neon colors, detailed cartoon illustration,
+      static camera

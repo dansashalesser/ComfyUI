@@ -206,6 +206,52 @@ class Transition:
         return self.frame(self.frames)[:self.canvas.top]
 
 
+def wall_stats(img):
+    """Brightness (mean L in Lab) and colourfulness (mean chroma) of an RGB float image."""
+    lab = cv2.cvtColor(np.clip(img, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
+    return np.array([lab[..., 0].mean(), np.hypot(lab[..., 1], lab[..., 2]).mean()], np.float32)
+
+
+def match_stats(img, src, ref, strength=1.0):
+    """Move an image whose stats are `src` toward `ref`: a gamma curve on L (black stays black, white stays white)
+    and a chroma gain. `strength` 0..1 blends from no change to a full match."""
+    if strength <= 0:
+        return img
+    lab = cv2.cvtColor(np.clip(img, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
+    src_l, ref_l = (min(max(v / 100.0, 0.02), 0.98) for v in (src[0], ref[0]))
+    gamma = float(np.clip(math.log(ref_l) / math.log(src_l), 0.35, 2.5)) ** strength
+    lab[..., 0] = 100.0 * (lab[..., 0] / 100.0) ** gamma
+    lab[..., 1:] *= float(np.clip(ref[1] / max(src[1], 1e-3), 0.5, 2.0)) ** strength
+    return np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2RGB), 0.0, 1.0)
+
+
+def normalize_wall(wall, ref, tolerance=0.5):
+    """`wall` pulled back to the reference look; returned unchanged when it already matches (e.g. the original)."""
+    src = wall_stats(wall)
+    if np.abs(src - ref).max() <= tolerance:
+        return wall
+    return match_stats(wall, src, ref)
+
+
+class Graded:
+    """Display-only colour grade of a part toward the reference stats. The correction is fixed by the part's start
+    and end walls and eased between them, so it is continuous across joins and never fights the hue/saturation
+    effects frame by frame. The chain itself (end_wall) stays ungraded."""
+
+    def __init__(self, part, ref, start_wall, end_wall, strength, ease=True):
+        self.part, self.ref, self.strength, self.ease = part, ref, strength, ease
+        self.frames = part.frames
+        self.src_start, self.src_end = wall_stats(start_wall), wall_stats(end_wall)
+
+    def frame(self, index):
+        u = smoothstep(index / self.frames) if self.ease else 0.0
+        src = (1 - u) * self.src_start + u * self.src_end
+        return match_stats(self.part.frame(index), src, self.ref, self.strength)
+
+    def end_wall(self):
+        return self.part.end_wall()
+
+
 class Timeline:
     """Background parts played back to back."""
 
