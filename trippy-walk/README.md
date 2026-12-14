@@ -63,13 +63,21 @@ Add a `sequence:` list to chain parts back to back (see `shots/dog_trip_chain.ya
 sequence:
   - segment: { seconds: 10 }                          # procedural effects on the current mural
   - transition: { seconds: 3, prompt: "...", seed: 11 }  # Wan grows a new mural out of the last one
-  - segment: { seconds: 10, effects: [...] }           # optional own effects list
+  - segment: { seconds: 10, effects: [...] }           # optional own effects list...
+  - segment: { seconds: 8, style: soft }               # ...or a named list from background.styles
 ```
 
 Every effect is the identity at the start and end of its period. So a segment begins exactly on its base image
 and finishes back on it, the transition starts from that image, and the next segment starts on the transition's
 last frame. No visible cuts. The dog and the treadmill run continuously across all parts. Only transitions cost
-AI time (~10 min for 3 s), each cached as `transition_<n>`. Add more segment/transition pairs to keep evolving.
+AI time (~13 min for 3 s). They are cached by content in `runs/_transitions/`, shared by all shots, so retiming
+segments or changing their style never regenerates one. `--force transition_<n>` redoes the n-th transition.
+
+**Random sequences** (see `shots/dog_trip_2min.yaml`): instead of listing parts, give `random_sequence:` with a
+`seed`, `total_seconds`, `segment_seconds: [min, max]`, the `styles` to pick from (e.g. `hard` / `soft`, defined
+under `background.styles`) and a pool of transition `prompts`. Segment lengths, styles, prompt order and AI seeds
+are drawn from the seed; the expanded plan is printed and saved to `runs/<shot>/sequence.yaml`. Preview it with
+`--dry-run`, which runs nothing. Rendering cost ≈ number of transitions × 13 min.
 
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default

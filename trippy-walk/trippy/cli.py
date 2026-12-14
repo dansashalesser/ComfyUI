@@ -2,6 +2,7 @@
 import argparse
 import copy
 import hashlib
+import random
 import time
 from pathlib import Path
 
@@ -51,6 +52,7 @@ DEFAULTS = {
             "loop": {"mode": "pingpong", "min_cycle_frames": 16, "crossfade": 8},  # mode: pingpong | cut
         },
         "effects": [],
+        "styles": {},  # named effect lists, picked per segment with `style:` or by random_sequence
     },
     "composite": {"shadow_strength": 0.35, "shadow_blur": 31, "matte_erode": 1, "matte_feather": 1.2},
 }
@@ -90,6 +92,16 @@ def cmd_run(args):
         comfy = comfy or Comfy(args.comfy)
         return comfy
 
+    sequence = cfg.get("sequence")
+    if not sequence and cfg.get("random_sequence"):
+        sequence = cfg["sequence"] = random_sequence(cfg["random_sequence"])
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "sequence.yaml").write_text(yaml.safe_dump(sequence, sort_keys=False, width=120))
+    if sequence:
+        print_plan(sequence)
+    if args.dry_run:
+        return
+
     input_path = (ROOT / cfg["input"]).resolve()
     image = prep_mod.load_input(input_path, out["width"], out["height"])
 
@@ -111,7 +123,6 @@ def cmd_run(args):
     gtop = int(cfg["ground"]["top"] * h)
     canvas = bg_mod.Canvas(h, w, gtop)
     plate_wall = prep["plate"][:gtop].astype(np.float32) / 255.0
-    sequence = cfg.get("sequence")
 
     if sequence:
         timeline = build_sequence(cfg, canvas, plate_wall, run_dir, forced, get_comfy)
@@ -146,27 +157,92 @@ def gen_params(cfg):
     return [gen["steps"], gen["cfg"], gen["shift"], gen["sampler"]]
 
 
+def random_sequence(rcfg):
+    """Expand `random_sequence:` into segment/transition items: segments of random length and style, transitions
+    with prompts dealt from the pool (no repeat until all are used) and random seeds. Same seed, same sequence."""
+    rng = random.Random(rcfg.get("seed", 0))
+    total = float(rcfg["total_seconds"])
+    lo, hi = (float(x) for x in rcfg.get("segment_seconds", [5, 15]))
+    step = float(rcfg.get("step", 0.5))
+    styles = list(rcfg.get("styles") or [None])
+    prompts = list(rcfg.get("prompts") or [TRANSITION_DEFAULTS["prompt"]])
+    tbase = rcfg.get("transition") or {}
+    tsec = float(merge(TRANSITION_DEFAULTS, tbase)["seconds"])
+    seq, deck, remaining = [], [], total
+
+    def segment(seconds):
+        item = {"seconds": round(seconds, 3)}
+        style = rng.choice(styles)
+        if style is not None:
+            item["style"] = style
+        seq.append({"segment": item})
+
+    while True:
+        upper = min(hi, remaining - tsec - lo)  # leave room for a transition and at least one more short segment
+        if remaining <= hi or upper < lo:
+            segment(remaining)
+            return seq
+        segment(lo + step * rng.randint(0, int((upper - lo) / step)))
+        remaining -= seq[-1]["segment"]["seconds"] + tsec
+        if not deck:
+            deck = prompts[:]
+            rng.shuffle(deck)
+        seq.append({"transition": {**tbase, "prompt": deck.pop(), "seed": rng.randint(1, 2**31 - 1)}})
+
+
+def print_plan(sequence):
+    t = 0.0
+    for n, item in enumerate(sequence, start=1):
+        (kind, opts), = item.items()
+        opts = opts or {}
+        seconds = float(opts.get("seconds", TRANSITION_DEFAULTS["seconds"] if kind == "transition" else 0))
+        what = opts.get("style", "custom effects" if "effects" in opts else "default effects") if kind == "segment" \
+            else f"AI, seed {opts.get('seed', TRANSITION_DEFAULTS['seed'])}: {opts.get('prompt', 'default prompt')[:60]}..."
+        print(f"  [plan] {n:2d}. {t:6.1f}s  {kind:<10} {seconds:5.1f}s  {what}", flush=True)
+        t += seconds
+    print(f"  [plan] total {t:.1f}s, {sum('transition' in i for i in sequence)} AI transitions", flush=True)
+
+
+def segment_effects(cfg, opts):
+    if "effects" in opts:
+        return opts["effects"]
+    if "style" in opts:
+        styles = cfg["background"]["styles"]
+        if opts["style"] not in styles:
+            raise SystemExit(f"segment style {opts['style']!r} not in background.styles ({', '.join(styles) or 'none'})")
+        return styles[opts["style"]]
+    return cfg["background"]["effects"]
+
+
 def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
-    """Chain segments and AI transitions. Each part starts on the wall the previous one ended on."""
+    """Chain segments and AI transitions. Each part starts on the wall the previous one ended on.
+
+    Transitions are cached by content in runs/_transitions/<key>, shared by all shots: the same start image, prompt
+    and seed are never generated twice, whatever the segment timing around them.
+    """
     fps = cfg["output"]["fps"]
     parts = []
+    count = 0
     for n, item in enumerate(cfg["sequence"], start=1):
         (kind, opts), = item.items()
         opts = opts or {}
         if kind == "segment":
-            part = bg_mod.Segment(canvas, wall, opts.get("effects", cfg["background"]["effects"]),
-                                  opts.get("seconds", cfg["output"]["seconds"]), fps)
+            part = bg_mod.Segment(canvas, wall, segment_effects(cfg, opts), opts.get("seconds", cfg["output"]["seconds"]), fps)
         elif kind == "transition":
+            count += 1
             tcfg = merge(TRANSITION_DEFAULTS, opts)
             start = (np.clip(wall, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
             length = bg_mod.transition_length(tcfg["seconds"], fps)
             key = make_key(hashlib.sha256(start.tobytes()).hexdigest(), tcfg, length, gen_params(cfg), wf_hash("i2v.api.json"))
-            d, fresh = stage(f"transition_{n}", run_dir, key, forced)
+            d = ROOT / "runs" / "_transitions" / key
+            d.mkdir(parents=True, exist_ok=True)
+            label = f"transition_{count}"
+            fresh = is_fresh(d, key) and label not in forced and "transitions" not in forced
+            print(f"[{label}] {'cached' if fresh else 'running'} ({key})", flush=True)
             if not fresh:
-                bg_mod.generate(get_comfy(), start, tcfg, cfg["subject"]["gen"], length, f"AI transition {n}", d)
+                bg_mod.generate(get_comfy(), start, tcfg, cfg["subject"]["gen"], length, f"AI transition {count}", d)
             mark_fresh(d, key)
-            ai = np.load(d / "gen.npz")["frames"].astype(np.float32) / 255.0
-            part = bg_mod.Transition(canvas, wall, ai, tcfg["seconds"], fps)
+            part = bg_mod.Transition(canvas, wall, np.load(d / "gen.npz")["frames"], tcfg["seconds"], fps)
         else:
             raise SystemExit(f"sequence items must be 'segment' or 'transition', got {kind!r}")
         print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
@@ -180,7 +256,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="render a shot")
     r.add_argument("shot", help="path to a shot YAML, e.g. shots/dog_trip.yaml")
-    r.add_argument("--force", default="", help="comma-separated stages to redo even if cached: prep,subject,bg_ai,transition_<n>")
+    r.add_argument("--force", default="", help="comma-separated stages to redo even if cached: prep,subject,bg_ai,transition_<n> (n-th transition),transitions")
+    r.add_argument("--dry-run", action="store_true", help="print the sequence plan and stop (no ComfyUI, no rendering)")
     r.add_argument("--comfy", default="http://127.0.0.1:8188", help="ComfyUI server URL")
     r.add_argument("--alpha", action="store_true", help="also write runs/<shot>/alpha.mp4 (subject matte)")
     args = ap.parse_args()

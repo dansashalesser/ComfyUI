@@ -158,7 +158,10 @@ class Segment:
         return img
 
     def end_wall(self):
-        """The wall as it would look on the frame after this segment: where the next part must start."""
+        """Where the next part must start. Effects are the identity at the end of every period, so a still segment
+        ends exactly on its base wall: the next AI transition then doesn't depend on this segment's length or style."""
+        if self.ai is None:
+            return self.static[:self.canvas.top]
         return self.frame(self.frames)[:self.canvas.top]
 
 
@@ -169,13 +172,13 @@ def smoothstep(u):
 
 def skip_opening_pop(ai_frames, look=6, factor=2.5):
     """Wan often holds the input image for a few frames, then jumps to its own take. Start after that jump."""
-    steps = np.abs(np.diff(ai_frames, axis=0)).mean(axis=(1, 2, 3))
+    steps = np.array([np.abs(ai_frames[k + 1].astype(np.float32) - ai_frames[k]).mean() for k in range(len(ai_frames) - 1)])
     k = int(np.argmax(steps[:look]))
     return k + 1 if steps[k] > factor * np.median(steps) else 0
 
 
 class Transition:
-    """AI frames that grow out of the previous part's last wall. Frame `frames` is the wall the next part starts on.
+    """AI frames (uint8) that grow out of the previous part's last wall. Frame `frames` is where the next part starts.
 
     The AI clip is played on an ease-in/ease-out curve, so the morph starts gently and settles before the next
     segment (whose effects also start from rest), and it dissolves in from the exact start image.
@@ -192,8 +195,10 @@ class Transition:
         pos = smoothstep(index / self.frames) * (len(self.ai) - 1)
         a = int(pos)
         w = pos - a
-        img = self.ai[a] if w == 0 else (1 - w) * self.ai[a] + w * self.ai[min(a + 1, len(self.ai) - 1)]
-        img = self.canvas.fill(img)
+        img = self.ai[a].astype(np.float32)  # frames stay uint8 in memory; a 2-minute video holds many transitions
+        if w > 0:
+            img = (1 - w) * img + w * self.ai[min(a + 1, len(self.ai) - 1)]
+        img = self.canvas.fill(img / 255.0)
         mix = smoothstep(index / self.dissolve)
         return img if mix >= 1 else (1 - mix) * self.start + mix * img
 

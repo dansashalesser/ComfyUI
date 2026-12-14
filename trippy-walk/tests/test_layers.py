@@ -40,7 +40,7 @@ def test_chain_has_no_jump_at_the_joins():
     canvas, wall = wall_and_canvas()
     seg_a = Segment(canvas, wall, ALL_EFFECTS, seconds=2, fps=24)
     n = transition_length(1, 24)
-    ai = np.stack([np.clip(wall * (1 + 0.02 * k), 0, 1) for k in range(n)]).astype(np.float32)  # fake AI drift
+    ai = np.stack([np.clip(wall * (1 + 0.02 * k), 0, 1) * 255 + 0.5 for k in range(n)]).astype(np.uint8)  # fake AI drift
     trans = Transition(canvas, seg_a.end_wall(), ai, seconds=1, fps=24)
     seg_b = Segment(canvas, trans.end_wall(), ALL_EFFECTS, seconds=2, fps=24)
     tl = Timeline([seg_a, trans, seg_b])
@@ -76,3 +76,18 @@ def test_pingpong_is_seamless():
     clip = np.arange(5, dtype=np.float32)
     pp = pingpong(clip)
     assert list(pp) == [0, 1, 2, 3, 4, 3, 2, 1]  # next cycle restarts at 0, one step from the last frame
+
+
+def test_random_sequence_fills_total_with_bounded_segments():
+    from trippy.cli import random_sequence
+    rcfg = {"seed": 3, "total_seconds": 120, "segment_seconds": [5, 15], "styles": ["hard", "soft"],
+            "transition": {"seconds": 3}, "prompts": ["a", "b", "c"]}
+    seq = random_sequence(rcfg)
+    kinds = [next(iter(item)) for item in seq]
+    assert kinds[0] == kinds[-1] == "segment" and all(a != b for a, b in zip(kinds, kinds[1:]))
+    segs = [item["segment"] for item in seq if "segment" in item]
+    assert all(5 <= s["seconds"] <= 15 and s["style"] in {"hard", "soft"} for s in segs)
+    total = sum(s["seconds"] for s in segs) + 3 * (len(segs) - 1)
+    assert abs(total - 120) < 1e-9
+    assert seq == random_sequence(rcfg)                               # same seed, same video
+    assert seq != random_sequence({**rcfg, "seed": 4})
