@@ -4,7 +4,7 @@
 # Preview the plan without rendering:  .venv/bin/python -m trippy.cli run shots/dog_trip_30s_morph.yaml --dry-run
 
 input: inputs/dog_mural.webp
-output: { seconds: 10, fps: 24, width: 1512, height: 704 }
+output: { seconds: 10, fps: 24, width: 1512, height: 704, preview_every: 2 }
 
 subject:                       # AI-animated layer (Wan 2.2 5B) cut out with SAM3
   mask_prompt: "dog"

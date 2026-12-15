@@ -110,6 +110,13 @@ is. Use it for anything past a few minutes (`shots/dog_trip_2h_morph.yaml`: 2 ho
 `output.crf: 20` keeps the file near 3.5 GB). Long timelines render in bounded memory: each part builds its frames
 only while it plays.
 
+**Streaming render:** sequences are composited as they generate. A worker thread turns each finished part into
+its own chunk in `runs/<shot>/chunks/` while the next AI redraw runs, so compositing costs almost no extra time.
+Every `output.preview_every` parts (default 10) the chunks are joined into `runs/<shot>/so_far.mp4`, a video that
+grows as the run goes and that you can watch at any time. Chunks are named by a hash of everything that shaped them,
+so a restarted run reuses them. `final.mp4` is the same join at the end. (`--alpha` falls back to the old one-pass
+render.)
+
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default
 `background.ai.loop.mode: pingpong` plays it forward then backward, which is always seamless. `cut` looks for a

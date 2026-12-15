@@ -2,7 +2,10 @@
 import argparse
 import copy
 import hashlib
+import json
+import queue
 import random
+import threading
 import time
 from pathlib import Path
 
@@ -126,6 +129,10 @@ def cmd_run(args):
     canvas = bg_mod.Canvas(h, w, gtop)
     plate_wall = prep["plate"][:gtop].astype(np.float32) / 255.0
 
+    if sequence and not args.alpha:
+        print("[composite] streaming: each part is composited while the next one generates", flush=True)
+        stream_sequence(cfg, prep, subject, canvas, plate_wall, gtop, run_dir, forced, get_comfy, started)
+        return
     if sequence:
         timeline = build_sequence(cfg, canvas, plate_wall, run_dir, forced, get_comfy)
     else:
@@ -246,17 +253,21 @@ def morph_transition(cfg, canvas, wall, source, origin, tcfg, count, forced, get
         bg_mod.generate_still(get_comfy(), start, tcfg, gen, denoise, shift, f"AI redraw {count}", d)
     mark_fresh(d, key)
     new_wall = np.load(d / "gen.npz")["frames"][0]  # kept as uint8: exact, and 4x smaller over a long chain
-    return bg_mod.Morph(canvas, wall, new_wall, tcfg["seconds"], cfg["output"]["fps"], warp=warp)
+    return bg_mod.Morph(canvas, wall, new_wall, tcfg["seconds"], cfg["output"]["fps"], warp=warp), key
 
 
 def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
-    """Chain segments and AI transitions. Each part starts on the wall the previous one ended on.
+    return bg_mod.Timeline([part for part, _ in iter_sequence(cfg, canvas, wall, run_dir, forced, get_comfy)])
+
+
+def iter_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
+    """Chain segments and AI transitions, yielding (part, cache key or "") one at a time, in order. Each part starts
+    on the wall the previous one ended on.
 
     Transitions are cached by content in runs/_transitions/<key>, shared by all shots: the same start image, prompt
     and seed are never generated twice, whatever the segment timing around them.
     """
     fps = cfg["output"]["fps"]
-    parts = []
     count = 0
     ref = bg_mod.wall_stats(wall)  # the input mural's look: what grading and normalisation aim for
     origin = wall  # the input mural itself: what morph `anchor` pulls each redraw back toward
@@ -264,6 +275,7 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
     for n, item in enumerate(cfg["sequence"], start=1):
         (kind, opts), = item.items()
         opts = opts or {}
+        tag = ""
         if kind == "segment":
             part = bg_mod.Segment(canvas, wall, segment_effects(cfg, opts), opts.get("seconds", cfg["output"]["seconds"]), fps)
         elif kind == "transition":
@@ -273,10 +285,10 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             # of each AI pass doesn't compound over a long chain. Not part of the key itself: the start image is.
             source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else bg_mod.as_float(wall)
             if tcfg.pop("mode", "video") == "morph":
-                part = morph_transition(cfg, canvas, wall, source, origin, tcfg, count, forced, get_comfy)
+                part, tag = morph_transition(cfg, canvas, wall, source, origin, tcfg, count, forced, get_comfy)
                 print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
                 end = part.end_wall()
-                parts.append(bg_mod.Graded(part, ref, wall, end, grade) if grade > 0 else part)
+                yield (bg_mod.Graded(part, ref, wall, end, grade) if grade > 0 else part), tag
                 wall = end
                 continue
             # change 0..1: scramble the start image's layout so Wan redraws the composition instead of re-animating it
@@ -294,15 +306,86 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             if not fresh:
                 bg_mod.generate(get_comfy(), start, tcfg, cfg["subject"]["gen"], length, f"AI transition {count}", d)
             mark_fresh(d, key)
+            tag = key
             part = bg_mod.Transition(canvas, wall, np.load(d / "gen.npz")["frames"], tcfg["seconds"], fps,
                                      dissolve=0.5 + change)  # a scrambled start needs a longer cross-fade in
         else:
             raise SystemExit(f"sequence items must be 'segment' or 'transition', got {kind!r}")
         print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
         end = part.end_wall()
-        parts.append(bg_mod.Graded(part, ref, wall, end, grade, ease=kind == "transition") if grade > 0 else part)
+        yield (bg_mod.Graded(part, ref, wall, end, grade, ease=kind == "transition") if grade > 0 else part), tag
         wall = end
-    return bg_mod.Timeline(parts)
+
+
+def sequence_frames(cfg):
+    """Total frames of a sequence, from the plan alone (before anything is generated)."""
+    fps = cfg["output"]["fps"]
+    total = 0
+    for item in cfg["sequence"]:
+        (kind, opts), = item.items()
+        opts = opts or {}
+        default = TRANSITION_DEFAULTS["seconds"] if kind == "transition" else cfg["output"]["seconds"]
+        total += int(round(float(opts.get("seconds", default)) * fps))
+    return total
+
+
+def stream_sequence(cfg, prep, subject, canvas, wall, gtop, run_dir, forced, get_comfy, started):
+    """Render a sequence as it is generated: a worker thread composites each part into its own chunk file while the
+    main thread waits on the next AI redraw, so compositing costs almost no extra time. Every `preview_every` parts
+    the chunks are joined into so_far.mp4 (a stream copy), a video that grows as the run goes. Chunks are named by
+    a hash of everything that shaped them, so a restarted run skips the ones already written."""
+    out = cfg["output"]
+    fps = out["fps"]
+    total = sequence_frames(cfg)
+    ground = Ground(prep["plate"], gtop, prep["bbox"], cfg["ground"]["speed"], total / fps)
+    print(f"  [ground] tile {ground.tile_w}px (repeat {ground.period or 'none'}), speed {ground.speed:.1f}px/s", flush=True)
+    comp = composite.Compositor(cfg, prep, subject, gtop, ground, total, loop_whole=False)
+    chunk_dir = run_dir / "chunks"
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    every = int(out.get("preview_every", 10))
+    chain = hashlib.sha256(json.dumps({k: v for k, v in cfg.items() if k not in ("sequence", "random_sequence")},
+                                      sort_keys=True, default=str).encode())
+    jobs = queue.Queue(maxsize=2)  # at most a couple of built parts wait: memory stays bounded
+    state = {"done": [], "error": None, "reused": 0}
+
+    def worker():
+        while (job := jobs.get()) is not None:
+            if state["error"]:
+                continue  # keep draining so the main thread never blocks on a full queue
+            part, f0, path = job
+            try:
+                if path.exists():
+                    state["reused"] += 1
+                else:
+                    composite.render_chunk(comp, part, f0, path)
+                state["done"].append(path)
+                if len(state["done"]) % every == 0:
+                    composite.concat_chunks(state["done"], run_dir / "so_far.mp4")
+                    print(f"  [so far] {(f0 + part.frames) / fps / 60:.1f} min of video -> {run_dir / 'so_far.mp4'}", flush=True)
+            except Exception as e:  # surfaced on the main thread
+                state["error"] = e
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    f0 = 0
+    try:
+        parts = iter_sequence(cfg, canvas, wall, run_dir, forced, get_comfy)
+        for n, (item, (part, tag)) in enumerate(zip(cfg["sequence"], parts), start=1):
+            if state["error"]:
+                break
+            chain.update(json.dumps([item, tag, f0], sort_keys=True, default=str).encode())
+            jobs.put((part, f0, chunk_dir / f"{n:05d}_{chain.hexdigest()[:12]}.mp4"))
+            f0 += part.frames
+    finally:
+        jobs.put(None)
+        thread.join()
+    if state["error"]:
+        raise state["error"]
+    final = run_dir / "final.mp4"
+    composite.concat_chunks(state["done"], final)
+    composite.concat_chunks(state["done"], run_dir / "so_far.mp4")
+    print(f"  [composite] {f0} frames ({f0 / fps:.1f}s) in {len(state['done'])} chunks ({state['reused']} reused)", flush=True)
+    print(f"\nDone in {time.monotonic() - started:.0f}s -> {final}")
 
 
 def main():
