@@ -1,6 +1,6 @@
 # dog_trip_2min with the darkening fixed at the source. Same seed, so same timing, styles and prompts, but before each
-# AI transition the start image is pulled back to the input mural's brightness and colour (`normalize: true`), and
-# the negative prompt steers away from dark scenes. Each Wan pass darkens a little; without this it compounds.
+# AI transition the start image is pulled back to the input mural's brightness and colour (`normalize: true`).
+# Each Wan pass darkens a little; without this it compounds.
 # Preview the plan without rendering:  .venv/bin/python -m trippy.cli run shots/dog_trip_2min_bright.yaml --dry-run
 
 input: inputs/dog_mural.webp
@@ -57,8 +57,8 @@ random_sequence:
     normalize: true            # feed Wan a start image at the input's brightness/colour so darkening can't compound
     negative: >-
       blurry, soft focus, smooth gradients, abstract color blobs, melting liquid paint, washed out, low detail,
-      plain empty areas, dark, dim, night, black background, heavy shadows, underexposed, camera movement, zoom,
-      text, watermark, real people, dog
+      plain empty areas, camera movement, zoom, text, watermark, real people, dog
+    # Don't add "dark, black background" here: Wan overcorrects into a washed-out, near-white pastel.
   prompts:                     # dealt out at random, no repeat until all are used
     - >-
       the psychedelic mural comes alive and grows even more intricate: dozens of eyes blink open, grinning mouths

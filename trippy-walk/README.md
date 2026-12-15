@@ -86,6 +86,12 @@ are drawn from the seed; the expanded plan is printed and saved to `runs/<shot>/
   back to the input's look, so the darkening never compounds. Costs regenerating the transitions. See
   `shots/dog_trip_2min_bright.yaml`.
 
+**How much each transition redraws:** Wan always keeps the start image's layout, so the same big face can carry
+through many transitions. `transition: { change: 0.5 }` (0..1) scrambles the start image's layout before Wan sees
+it: random mirror, zoom into a region, tilt, and above 0.6 a kaleidoscope fold. Wan then has to draw a new
+composition, while the visible cross-fade still starts from the real previous frame. In `random_sequence` give a
+range, e.g. `change: [0.3, 0.8]`, to draw it per transition. Free; 0 (the default) changes nothing.
+
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default
 `background.ai.loop.mode: pingpong` plays it forward then backward, which is always seamless. `cut` looks for a

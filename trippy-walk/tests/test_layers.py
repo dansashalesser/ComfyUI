@@ -1,7 +1,7 @@
 """Offline checks for the procedural layers and loop maths (no ComfyUI needed)."""
 import numpy as np
 
-from trippy.background import Graded, match_stats, wall_stats, Canvas, Segment, Timeline, Transition, snap_period, transition_length
+from trippy.background import Graded, remix, match_stats, wall_stats, Canvas, Segment, Timeline, Transition, snap_period, transition_length
 from trippy.ground import Ground
 from trippy.loop import find_loop, fit_loop, loop_features, make_loop, pingpong
 
@@ -116,3 +116,19 @@ def test_graded_chain_is_continuous_at_the_joins():
     assert np.abs(tl.frame(48) - parts[0].frame(48)).max() < 5e-3   # graded A would continue into graded transition
     assert np.abs(tl.frame(72) - parts[1].frame(24)).max() < 5e-3   # graded transition ends where graded B starts
     assert wall_stats(tl.frame(72)[:140])[0] > wall_stats(trans.end_wall())[0] + 3  # and B is brighter than raw
+
+
+def test_remix_is_identity_at_zero_deterministic_and_grows_with_change():
+    canvas, wall = wall_and_canvas()
+    assert remix(wall, 0.0, seed=5) is wall
+    assert np.array_equal(remix(wall, 0.5, seed=5), remix(wall, 0.5, seed=5))
+    diffs = [np.abs(remix(wall, c, seed=5) - wall).mean() for c in (0.2, 0.9)]
+    assert remix(wall, 0.9, seed=5).shape == wall.shape and diffs[0] > 0.01 and diffs[1] >= diffs[0] * 0.8
+
+
+def test_random_sequence_draws_change_from_a_range():
+    from trippy.cli import random_sequence
+    rcfg = {"seed": 3, "total_seconds": 60, "segment_seconds": [5, 15], "transition": {"change": [0.2, 0.8]},
+            "prompts": ["a", "b"]}
+    changes = [item["transition"]["change"] for item in random_sequence(rcfg) if "transition" in item]
+    assert changes and all(0.2 <= c <= 0.8 for c in changes)

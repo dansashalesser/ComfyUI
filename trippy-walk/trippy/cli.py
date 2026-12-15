@@ -188,7 +188,10 @@ def random_sequence(rcfg):
         if not deck:
             deck = prompts[:]
             rng.shuffle(deck)
-        seq.append({"transition": {**tbase, "prompt": deck.pop(), "seed": rng.randint(1, 2**31 - 1)}})
+        item = {**tbase, "prompt": deck.pop(), "seed": rng.randint(1, 2**31 - 1)}
+        if isinstance(tbase.get("change"), (list, tuple)):  # a [min, max] range: draw how much this one redraws
+            item["change"] = round(rng.uniform(*tbase["change"]), 2)
+        seq.append({"transition": item})
 
 
 def print_plan(sequence):
@@ -198,7 +201,8 @@ def print_plan(sequence):
         opts = opts or {}
         seconds = float(opts.get("seconds", TRANSITION_DEFAULTS["seconds"] if kind == "transition" else 0))
         what = opts.get("style", "custom effects" if "effects" in opts else "default effects") if kind == "segment" \
-            else f"AI, seed {opts.get('seed', TRANSITION_DEFAULTS['seed'])}: {opts.get('prompt', 'default prompt')[:60]}..."
+            else (f"AI, seed {opts.get('seed', TRANSITION_DEFAULTS['seed'])}, change {opts.get('change', 0)}: "
+                  f"{opts.get('prompt', 'default prompt')[:50]}...")
         print(f"  [plan] {n:2d}. {t:6.1f}s  {kind:<10} {seconds:5.1f}s  {what}", flush=True)
         t += seconds
     print(f"  [plan] total {t:.1f}s, {sum('transition' in i for i in sequence)} AI transitions", flush=True)
@@ -237,6 +241,9 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             # normalize: feed Wan a start image pulled back to the input's brightness/colour, so the slight darkening
             # of each AI pass doesn't compound over a long chain. Not part of the key itself: the start image is.
             source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else wall
+            # change 0..1: scramble the start image's layout so Wan redraws the composition instead of re-animating it
+            change = float(tcfg.pop("change", 0.0))
+            source = bg_mod.remix(source, change, tcfg["seed"])
             start = (np.clip(source, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
             length = bg_mod.transition_length(tcfg["seconds"], fps)
             key = make_key(hashlib.sha256(start.tobytes()).hexdigest(), tcfg, length, gen_params(cfg), wf_hash("i2v.api.json"))
@@ -248,7 +255,8 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             if not fresh:
                 bg_mod.generate(get_comfy(), start, tcfg, cfg["subject"]["gen"], length, f"AI transition {count}", d)
             mark_fresh(d, key)
-            part = bg_mod.Transition(canvas, wall, np.load(d / "gen.npz")["frames"], tcfg["seconds"], fps)
+            part = bg_mod.Transition(canvas, wall, np.load(d / "gen.npz")["frames"], tcfg["seconds"], fps,
+                                     dissolve=0.5 + change)  # a scrambled start needs a longer cross-fade in
         else:
             raise SystemExit(f"sequence items must be 'segment' or 'transition', got {kind!r}")
         print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)

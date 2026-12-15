@@ -233,6 +233,28 @@ def normalize_wall(wall, ref, tolerance=0.5):
     return match_stats(wall, src, ref)
 
 
+def remix(wall, change, seed):
+    """Scramble a wall's layout in proportion to `change` (0..1) so Wan has to redraw the composition instead of
+    animating the same one again: random mirror, zoom into a random region, tilt, and above 0.6 a kaleidoscope fold.
+    Same seed, same remix."""
+    if change <= 0:
+        return wall
+    rng = np.random.default_rng(seed)
+    h, w = wall.shape[:2]
+    img = wall[:, ::-1] if rng.random() < change else wall
+    keep = 1.0 - 0.6 * change  # fraction of the wall kept by the zoom
+    ch, cw = max(8, int(h * keep)), max(8, int(w * keep))
+    y, x = int(rng.integers(0, h - ch + 1)), int(rng.integers(0, w - cw + 1))
+    img = cv2.resize(np.ascontiguousarray(img[y:y + ch, x:x + cw]), (w, h), interpolation=cv2.INTER_CUBIC)
+    angle = float(rng.uniform(-1, 1)) * 30.0 * change
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0 + abs(math.sin(math.radians(angle))) * w / h * 0.5)
+    img = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    if change > 0.6:
+        left = img[:, :w - w // 2]
+        img = np.concatenate([left, img[:, :w // 2][:, ::-1]], axis=1)
+    return np.clip(img, 0.0, 1.0).astype(np.float32)
+
+
 class Graded:
     """Display-only colour grade of a part toward the reference stats. The correction is fixed by the part's start
     and end walls and eased between them, so it is continuous across joins and never fights the hue/saturation
