@@ -345,7 +345,9 @@ def stream_sequence(cfg, prep, subject, canvas, wall, gtop, run_dir, forced, get
     every = int(out.get("preview_every", 10))
     chain = hashlib.sha256(json.dumps({k: v for k, v in cfg.items() if k not in ("sequence", "random_sequence")},
                                       sort_keys=True, default=str).encode())
-    jobs = queue.Queue(maxsize=2)  # at most a couple of built parts wait: memory stays bounded
+    # Unbounded on purpose: a queued part holds only its small walls (frames are built when it is composited), so
+    # a resumed run can race through its cached redraws and start new AI work while the backlog composites.
+    jobs = queue.Queue()
     state = {"done": [], "error": None, "reused": 0}
 
     def worker():
