@@ -91,6 +91,17 @@ through many transitions. `transition: { change: 0.5 }` (0..1) scrambles the sta
 it: random mirror, zoom into a region, tilt, and above 0.6 a kaleidoscope fold. Wan then has to draw a new
 composition, while the visible cross-fade still starts from the real previous frame. In `random_sequence` give a
 range, e.g. `change: [0.3, 0.8]`, to draw it per transition. Free; 0 (the default) changes nothing.
+Repeated zoom-ins drift toward big simple close-ups; `keep_detail: true` zooms out and mirror-tiles instead, but
+repeated zoom-outs drift toward fine texture. Morph mode (below) avoids the problem altogether.
+
+**Morph transitions (fast, recommended for tests):** `transition: { mode: morph, change: 0.5 }` swaps the 3 s of
+AI video for one Wan **image-to-image** redraw of the whole wall (`workflows/img2img.api.json`, run at the wall's
+full resolution). `change` is the denoise strength, i.e. how much gets redrawn: 0.45 keeps the mural recognisable
+while it fills with creatures, 0.6 draws a new scene in the same style, 0.75 is mostly new. No zoom is needed, so
+scale and density hold over a long chain, and brightness stays put. The 3 s in between are a procedural melt: a
+cross-fade through a liquid warp that peaks mid-way. About 1 min of AI per transition instead of ~13, so a 30 s
+test (`shots/dog_trip_30s_morph.yaml`) renders in about 4 min and a 2-minute video in roughly 10. `warp` (default
+14 px) sets how strongly it melts. The default `mode: video` keeps the Wan image-to-video transitions.
 
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default

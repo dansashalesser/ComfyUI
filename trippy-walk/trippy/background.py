@@ -106,6 +106,27 @@ def generate(comfy, wall, acfg, gen, length, label, stage_dir):
     np.savez_compressed(stage_dir / "gen.npz", frames=np.stack(out["OUT_frames"]))
 
 
+def generate_still(comfy, wall, tcfg, gen, denoise, shift, label, stage_dir):
+    """Wan image-to-image on a wall image (uint8): `denoise` 0..1 sets how much is redrawn. One frame, so it runs at
+    the wall's own resolution (floored to multiples of 32). Saves stage_dir/gen.npz with frames = [new wall]."""
+    h, w = wall.shape[:2]
+    gw, gh = max(32, w // 32 * 32), max(32, h // 32 * 32)
+    name = comfy.upload(cv2.resize(wall, (gw, gh), interpolation=cv2.INTER_AREA), f"trippy_{stage_dir.name}.png")
+    out = comfy.run(
+        WORKFLOWS / "img2img.api.json",
+        {
+            "IN_image": {"image": name},
+            "IN_prompt": {"text": tcfg["prompt"]},
+            "IN_negative": {"text": tcfg["negative"]},
+            "IN_sampler": {"seed": tcfg["seed"], "steps": gen["steps"], "cfg": gen["cfg"],
+                           "sampler_name": gen["sampler"], "denoise": denoise},
+            "IN_shift": {"shift": shift},
+        },
+        label=label,
+    )
+    np.savez_compressed(stage_dir / "gen.npz", frames=np.stack(out["OUT_image"][:1]))
+
+
 def run_ai(cfg, comfy, prep, stage_dir):
     top = int(cfg["ground"]["top"] * prep["plate"].shape[0])
     acfg = cfg["background"]["ai"]
@@ -204,6 +225,29 @@ class Transition:
 
     def end_wall(self):
         return self.frame(self.frames)[:self.canvas.top]
+
+
+class Morph:
+    """Procedural transition between two walls: a cross-fade on an ease-in/out curve, through a liquid warp that is
+    zero at both ends and strongest in the middle, so the old wall melts into the new one. No AI frames needed."""
+
+    def __init__(self, canvas, start_wall, end_wall, seconds, fps, warp=14.0, scale=0.005):
+        self.canvas = canvas
+        self.frames = int(round(seconds * fps))
+        self.a, self.b = canvas.fill(start_wall), canvas.fill(end_wall)
+        self.warp, self.scale = warp, scale
+
+    def frame(self, index):
+        u = min(max(index / self.frames, 0.0), 1.0)
+        s = smoothstep(u)
+        img = (1 - s) * self.a + s * self.b
+        amp = self.warp * math.sin(math.pi * u) ** 2  # sin²: the warp comes to rest smoothly at both joins
+        if amp > 1e-3:
+            img = liquid_warp(img, self.canvas.ctx, 2 * math.pi * u, amplitude=amp, scale=self.scale)
+        return img
+
+    def end_wall(self):
+        return self.b[:self.canvas.top]
 
 
 def wall_stats(img):

@@ -219,6 +219,29 @@ def segment_effects(cfg, opts):
     return cfg["background"]["effects"]
 
 
+def morph_transition(cfg, canvas, wall, source, tcfg, count, forced, get_comfy):
+    """`mode: morph` transition: Wan image-to-image redraws the wall (`change` = denoise, how much is redrawn), then
+    a procedural melt carries the old wall into the new one. ~1 min of AI instead of ~13 for a video transition."""
+    denoise = float(tcfg.pop("change", 0.5))
+    shift = float(tcfg.pop("img_shift", 3.0))
+    warp = float(tcfg.pop("warp", 14.0))
+    tcfg.pop("keep_detail", None)  # video-mode remix option; nothing to remix here
+    start = (np.clip(source, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    gen = cfg["subject"]["gen"]
+    key = make_key("morph", hashlib.sha256(start.tobytes()).hexdigest(), tcfg, denoise, shift,
+                   [gen["steps"], gen["cfg"], gen["sampler"]], wf_hash("img2img.api.json"))
+    d = ROOT / "runs" / "_transitions" / key
+    d.mkdir(parents=True, exist_ok=True)
+    label = f"transition_{count}"
+    fresh = is_fresh(d, key) and label not in forced and "transitions" not in forced
+    print(f"[{label}] {'cached' if fresh else 'running'} ({key}, morph, change {denoise})", flush=True)
+    if not fresh:
+        bg_mod.generate_still(get_comfy(), start, tcfg, gen, denoise, shift, f"AI redraw {count}", d)
+    mark_fresh(d, key)
+    new_wall = np.load(d / "gen.npz")["frames"][0].astype(np.float32) / 255.0
+    return bg_mod.Morph(canvas, wall, new_wall, tcfg["seconds"], cfg["output"]["fps"], warp=warp)
+
+
 def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
     """Chain segments and AI transitions. Each part starts on the wall the previous one ended on.
 
@@ -241,6 +264,13 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             # normalize: feed Wan a start image pulled back to the input's brightness/colour, so the slight darkening
             # of each AI pass doesn't compound over a long chain. Not part of the key itself: the start image is.
             source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else wall
+            if tcfg.pop("mode", "video") == "morph":
+                part = morph_transition(cfg, canvas, wall, source, tcfg, count, forced, get_comfy)
+                print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
+                end = part.end_wall()
+                parts.append(bg_mod.Graded(part, ref, wall, end, grade) if grade > 0 else part)
+                wall = end
+                continue
             # change 0..1: scramble the start image's layout so Wan redraws the composition instead of re-animating it
             change = float(tcfg.pop("change", 0.0))
             # keep_detail: zoom out and mirror-tile rather than zoom in, so later scenes stay dense

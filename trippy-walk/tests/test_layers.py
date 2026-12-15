@@ -141,3 +141,16 @@ def test_dense_remix_is_deterministic_and_leaves_old_remix_unchanged():
     assert dense.shape == wall.shape and np.array_equal(dense, remix(wall, 0.7, seed=5, keep_detail=True))
     assert np.array_equal(remix(wall, 0.7, seed=5), remix(wall, 0.7, seed=5, keep_detail=False))
     assert np.abs(dense - remix(wall, 0.7, seed=5)).mean() > 0.01
+
+
+def test_morph_starts_and_ends_exactly_on_its_walls():
+    from trippy.background import Morph
+    canvas, wall = wall_and_canvas()
+    new = np.clip(wall[::-1] * 0.8 + 0.1, 0, 1).astype(np.float32)
+    m = Morph(canvas, wall, new, seconds=2, fps=24)
+    assert m.frames == 48
+    assert np.abs(m.frame(0)[:140] - wall).max() < 1e-5                # starts on the old wall
+    assert np.abs(m.end_wall() - new).max() < 1e-5                     # the next part starts on the new one
+    assert np.abs(m.frame(47)[:140] - new).mean() < 0.03               # last frame is already almost there
+    mid = m.frame(24)[:140]
+    assert np.abs(mid - (wall + new) / 2).mean() > 0.01                # and it melts (warps) in between
