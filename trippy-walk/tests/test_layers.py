@@ -154,3 +154,18 @@ def test_morph_starts_and_ends_exactly_on_its_walls():
     assert np.abs(m.frame(47)[:140] - new).mean() < 0.03               # last frame is already almost there
     mid = m.frame(24)[:140]
     assert np.abs(mid - (wall + new) / 2).mean() > 0.01                # and it melts (warps) in between
+
+
+def test_uint8_wall_chain_is_seamless_and_frees_played_parts():
+    from trippy.background import Morph, Segment, Timeline
+    canvas, wall = wall_and_canvas()
+    new = (np.clip(wall[::-1] * 0.8 + 0.1, 0, 1) * 255).astype(np.uint8)   # an AI wall, kept as uint8
+    seg1 = Segment(canvas, wall, [], 1, 24)
+    morph = Morph(canvas, seg1.end_wall(), new, 1, 24)
+    seg2 = Segment(canvas, morph.end_wall(), [], 1, 24)
+    tl = Timeline([seg1, morph, seg2])
+    frames = [tl.frame(i) for i in range(tl.total)]
+    assert seg1._static is None and morph.a is None                     # played parts were freed
+    assert np.abs(frames[24] - frames[23]).mean() < 0.02                 # into the morph
+    assert np.abs(seg2.frame(0) - morph.frame(24)).max() < 1e-5        # morph ends exactly where seg2 starts
+    assert morph.end_wall().dtype == np.uint8                           # the chain carries the compact wall

@@ -48,7 +48,7 @@ def render(cfg, prep, subject, timeline, gtop, ground, out_path, alpha_path=None
     shadow = contact_shadow((h, w), prep["bbox"], ccfg["shadow_strength"], ccfg["shadow_blur"])[gtop:, :, None]
     (left, top, side), rgb, alpha = subject_layers(subject, total, ccfg["matte_erode"], ccfg["matte_feather"], loop_whole)
 
-    writer = VideoWriter(out_path, w, h, fps)
+    writer = VideoWriter(out_path, w, h, fps, crf=cfg["output"].get("crf", 17))
     alpha_writer = VideoWriter(alpha_path, w, h, fps) if alpha_path else None
     for f in range(total):
         t = f / fps

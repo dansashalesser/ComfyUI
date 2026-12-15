@@ -147,6 +147,12 @@ def build_ai(cfg, stage_dir):
     return make_loop(frames, i, j, lcfg["crossfade"])
 
 
+def as_float(wall):
+    """Walls travel down a long chain as uint8 where they came from an AI image (4x smaller, and exact), else as
+    float; every consumer reads them through this."""
+    return wall.astype(np.float32) / 255.0 if wall.dtype == np.uint8 else wall.astype(np.float32, copy=False)
+
+
 class Canvas:
     """Frame geometry shared by background parts: full frame size and the ground line."""
 
@@ -156,8 +162,9 @@ class Canvas:
         self.ctx = {"xx": xx, "yy": yy, "w": w, "h": h}
 
     def fill(self, wall):
-        """Wall resized to frame width, mirrored downward so warps near the ground line never pull in sidewalk."""
-        wall = cv2.resize(wall.astype(np.float32), (self.w, self.top), interpolation=cv2.INTER_LINEAR)
+        """Wall (float in [0, 1], or uint8) resized to frame width, mirrored downward so warps near the ground line
+        never pull in sidewalk."""
+        wall = cv2.resize(as_float(wall), (self.w, self.top), interpolation=cv2.INTER_LINEAR)
         return cv2.copyMakeBorder(wall, 0, self.h - self.top, 0, 0, cv2.BORDER_REFLECT)
 
 
@@ -168,8 +175,19 @@ class Segment:
         self.canvas, self.fps = canvas, fps
         self.frames = int(round(seconds * fps))
         self.effects = parse_effects(effects, seconds)
-        self.static = canvas.fill(wall)
+        self.wall = wall
+        self._static = None
         self.ai = fit_loop(ai_frames, self.frames, blend=True) if ai_frames is not None else None
+
+    @property
+    def static(self):
+        # Built on first use and dropped by release(), so a 2-hour timeline holds only small walls, not frames.
+        if self._static is None:
+            self._static = self.canvas.fill(self.wall)
+        return self._static
+
+    def release(self):
+        self._static = None
 
     def frame(self, index):
         img = self.static if self.ai is None else self.canvas.fill(self.ai[index % len(self.ai)])
@@ -182,7 +200,7 @@ class Segment:
         """Where the next part must start. Effects are the identity at the end of every period, so a still segment
         ends exactly on its base wall: the next AI transition then doesn't depend on this segment's length or style."""
         if self.ai is None:
-            return self.static[:self.canvas.top]
+            return self.wall  # static[:top] is exactly fill(wall)[:top], so the next part fills to the same frame
         return self.frame(self.frames)[:self.canvas.top]
 
 
@@ -234,10 +252,16 @@ class Morph:
     def __init__(self, canvas, start_wall, end_wall, seconds, fps, warp=14.0, scale=0.005):
         self.canvas = canvas
         self.frames = int(round(seconds * fps))
-        self.a, self.b = canvas.fill(start_wall), canvas.fill(end_wall)
+        self.start, self.end = start_wall, end_wall
+        self.a = self.b = None
         self.warp, self.scale = warp, scale
 
+    def release(self):
+        self.a = self.b = None
+
     def frame(self, index):
+        if self.a is None:
+            self.a, self.b = self.canvas.fill(self.start), self.canvas.fill(self.end)
         u = min(max(index / self.frames, 0.0), 1.0)
         s = smoothstep(u)
         img = (1 - s) * self.a + s * self.b
@@ -247,12 +271,12 @@ class Morph:
         return img
 
     def end_wall(self):
-        return self.b[:self.canvas.top]
+        return self.end
 
 
 def wall_stats(img):
     """Brightness (mean L in Lab) and colourfulness (mean chroma) of an RGB float image."""
-    lab = cv2.cvtColor(np.clip(img, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2Lab)
+    lab = cv2.cvtColor(np.clip(as_float(img), 0.0, 1.0), cv2.COLOR_RGB2Lab)
     return np.array([lab[..., 0].mean(), np.hypot(lab[..., 1], lab[..., 2]).mean()], np.float32)
 
 
@@ -271,6 +295,7 @@ def match_stats(img, src, ref, strength=1.0):
 
 def normalize_wall(wall, ref, tolerance=0.5):
     """`wall` pulled back to the reference look; returned unchanged when it already matches (e.g. the original)."""
+    wall = as_float(wall)
     src = wall_stats(wall)
     if np.abs(src - ref).max() <= tolerance:
         return wall
@@ -339,6 +364,10 @@ class Graded:
         src = (1 - u) * self.src_start + u * self.src_end
         return match_stats(self.part.frame(index), src, self.ref, self.strength)
 
+    def release(self):
+        if hasattr(self.part, "release"):
+            self.part.release()
+
     def end_wall(self):
         return self.part.end_wall()
 
@@ -348,14 +377,20 @@ class Timeline:
 
     def __init__(self, parts):
         self.parts = parts
-        self.total = sum(p.frames for p in parts)
+        self.starts = np.cumsum([0] + [p.frames for p in parts])
+        self.total = int(self.starts[-1])
+        self.current = None
 
     def frame(self, index):
-        for part in self.parts:
-            if index < part.frames:
-                return part.frame(index)
-            index -= part.frames
-        raise IndexError(index)
+        if not 0 <= index < self.total:
+            raise IndexError(index)
+        k = int(np.searchsorted(self.starts, index, side="right")) - 1
+        if k != self.current:
+            # Rendering moves forward through the parts: free the frames of the one we just left.
+            if self.current is not None and hasattr(self.parts[self.current], "release"):
+                self.parts[self.current].release()
+            self.current = k
+        return self.parts[k].frame(index - int(self.starts[k]))
 
 
 def transition_length(seconds, fps):

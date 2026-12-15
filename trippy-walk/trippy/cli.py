@@ -238,7 +238,7 @@ def morph_transition(cfg, canvas, wall, source, tcfg, count, forced, get_comfy):
     if not fresh:
         bg_mod.generate_still(get_comfy(), start, tcfg, gen, denoise, shift, f"AI redraw {count}", d)
     mark_fresh(d, key)
-    new_wall = np.load(d / "gen.npz")["frames"][0].astype(np.float32) / 255.0
+    new_wall = np.load(d / "gen.npz")["frames"][0]  # kept as uint8: exact, and 4x smaller over a long chain
     return bg_mod.Morph(canvas, wall, new_wall, tcfg["seconds"], cfg["output"]["fps"], warp=warp)
 
 
@@ -263,7 +263,7 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             tcfg = merge(TRANSITION_DEFAULTS, opts)
             # normalize: feed Wan a start image pulled back to the input's brightness/colour, so the slight darkening
             # of each AI pass doesn't compound over a long chain. Not part of the key itself: the start image is.
-            source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else wall
+            source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else bg_mod.as_float(wall)
             if tcfg.pop("mode", "video") == "morph":
                 part = morph_transition(cfg, canvas, wall, source, tcfg, count, forced, get_comfy)
                 print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
