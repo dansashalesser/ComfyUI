@@ -6,6 +6,7 @@ import random
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import yaml
 
@@ -219,13 +220,19 @@ def segment_effects(cfg, opts):
     return cfg["background"]["effects"]
 
 
-def morph_transition(cfg, canvas, wall, source, tcfg, count, forced, get_comfy):
+def morph_transition(cfg, canvas, wall, source, origin, tcfg, count, forced, get_comfy):
     """`mode: morph` transition: Wan image-to-image redraws the wall (`change` = denoise, how much is redrawn), then
     a procedural melt carries the old wall into the new one. ~1 min of AI instead of ~13 for a video transition."""
     denoise = float(tcfg.pop("change", 0.5))
     shift = float(tcfg.pop("img_shift", 3.0))
     warp = float(tcfg.pop("warp", 14.0))
     tcfg.pop("keep_detail", None)  # video-mode remix option; nothing to remix here
+    # anchor 0..1: blend this much of the original mural into the start image, so its fine detail keeps coming back
+    # and a long chain can't drift toward ever bigger, simpler creatures. 0 (default) keeps the old cache keys.
+    anchor = float(tcfg.pop("anchor", 0.0))
+    if anchor > 0:
+        o = cv2.resize(bg_mod.as_float(origin), (source.shape[1], source.shape[0]), interpolation=cv2.INTER_AREA)
+        source = (1.0 - anchor) * source + anchor * o
     start = (np.clip(source, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
     gen = cfg["subject"]["gen"]
     key = make_key("morph", hashlib.sha256(start.tobytes()).hexdigest(), tcfg, denoise, shift,
@@ -252,6 +259,7 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
     parts = []
     count = 0
     ref = bg_mod.wall_stats(wall)  # the input mural's look: what grading and normalisation aim for
+    origin = wall  # the input mural itself: what morph `anchor` pulls each redraw back toward
     grade = float(cfg["background"]["grade"]["strength"])
     for n, item in enumerate(cfg["sequence"], start=1):
         (kind, opts), = item.items()
@@ -265,7 +273,7 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             # of each AI pass doesn't compound over a long chain. Not part of the key itself: the start image is.
             source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else bg_mod.as_float(wall)
             if tcfg.pop("mode", "video") == "morph":
-                part = morph_transition(cfg, canvas, wall, source, tcfg, count, forced, get_comfy)
+                part = morph_transition(cfg, canvas, wall, source, origin, tcfg, count, forced, get_comfy)
                 print(f"  [sequence] {n}. {kind} {part.frames / fps:.1f}s", flush=True)
                 end = part.end_wall()
                 parts.append(bg_mod.Graded(part, ref, wall, end, grade) if grade > 0 else part)

@@ -103,6 +103,13 @@ cross-fade through a liquid warp that peaks mid-way. About 1 min of AI per trans
 test (`shots/dog_trip_30s_morph.yaml`) renders in about 4 min and a 2-minute video in roughly 10. `warp` (default
 14 px) sets how strongly it melts. The default `mode: video` keeps the Wan image-to-video transitions.
 
+**Long chains (`anchor`):** each redraw makes the creatures a little bigger and simpler, so after ~20 redraws the
+wall is big cartoon monsters instead of a dense mural. `anchor: 0.35` blends 35% of the original mural into every
+start image before the redraw, so its fine detail keeps coming back and the scale stays put however long the chain
+is. Use it for anything past a few minutes (`shots/dog_trip_2h_morph.yaml`: 2 hours, 556 redraws, ~10 h on an M5;
+`output.crf: 20` keeps the file near 3.5 GB). Long timelines render in bounded memory: each part builds its frames
+only while it plays.
+
 ### AI background (`background.mode: ai`)
 Wan animates the mural (~7.5 min). It tends to melt and morph away without coming back, so the default
 `background.ai.loop.mode: pingpong` plays it forward then backward, which is always seamless. `cut` looks for a

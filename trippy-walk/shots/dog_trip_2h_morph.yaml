@@ -54,6 +54,7 @@ random_sequence:
   styles: [hard, soft]         # picked at random per segment
   transition:
     seconds: 3
+    anchor: 0.35               # blend 35% of the original mural into each start image: stops scale drift over hundreds of redraws
     mode: morph                # image-to-image redraw + procedural melt (fast); `video` = Wan I2V
     normalize: true            # feed Wan a start image at the input's brightness/colour so darkening can't compound
     change: [0.45, 0.6]        # morph: how much of the wall is redrawn (denoise), drawn per transition
