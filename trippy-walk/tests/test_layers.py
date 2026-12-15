@@ -132,3 +132,12 @@ def test_random_sequence_draws_change_from_a_range():
             "prompts": ["a", "b"]}
     changes = [item["transition"]["change"] for item in random_sequence(rcfg) if "transition" in item]
     assert changes and all(0.2 <= c <= 0.8 for c in changes)
+
+
+def test_dense_remix_is_deterministic_and_leaves_old_remix_unchanged():
+    canvas, wall = wall_and_canvas()
+    assert remix(wall, 0.0, seed=5, keep_detail=True) is wall
+    dense = remix(wall, 0.7, seed=5, keep_detail=True)
+    assert dense.shape == wall.shape and np.array_equal(dense, remix(wall, 0.7, seed=5, keep_detail=True))
+    assert np.array_equal(remix(wall, 0.7, seed=5), remix(wall, 0.7, seed=5, keep_detail=False))
+    assert np.abs(dense - remix(wall, 0.7, seed=5)).mean() > 0.01

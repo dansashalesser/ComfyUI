@@ -243,7 +243,8 @@ def build_sequence(cfg, canvas, wall, run_dir, forced, get_comfy):
             source = bg_mod.normalize_wall(wall, ref) if tcfg.pop("normalize", False) else wall
             # change 0..1: scramble the start image's layout so Wan redraws the composition instead of re-animating it
             change = float(tcfg.pop("change", 0.0))
-            source = bg_mod.remix(source, change, tcfg["seed"])
+            # keep_detail: zoom out and mirror-tile rather than zoom in, so later scenes stay dense
+            source = bg_mod.remix(source, change, tcfg["seed"], keep_detail=tcfg.pop("keep_detail", False))
             start = (np.clip(source, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
             length = bg_mod.transition_length(tcfg["seconds"], fps)
             key = make_key(hashlib.sha256(start.tobytes()).hexdigest(), tcfg, length, gen_params(cfg), wf_hash("i2v.api.json"))

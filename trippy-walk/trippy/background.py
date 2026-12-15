@@ -233,12 +233,14 @@ def normalize_wall(wall, ref, tolerance=0.5):
     return match_stats(wall, src, ref)
 
 
-def remix(wall, change, seed):
+def remix(wall, change, seed, keep_detail=False):
     """Scramble a wall's layout in proportion to `change` (0..1) so Wan has to redraw the composition instead of
     animating the same one again: random mirror, zoom into a random region, tilt, and above 0.6 a kaleidoscope fold.
-    Same seed, same remix."""
+    Same seed, same remix. With keep_detail the zoom mostly goes out instead (see remix_dense)."""
     if change <= 0:
         return wall
+    if keep_detail:
+        return remix_dense(wall, change, seed)
     rng = np.random.default_rng(seed)
     h, w = wall.shape[:2]
     img = wall[:, ::-1] if rng.random() < change else wall
@@ -248,6 +250,29 @@ def remix(wall, change, seed):
     img = cv2.resize(np.ascontiguousarray(img[y:y + ch, x:x + cw]), (w, h), interpolation=cv2.INTER_CUBIC)
     angle = float(rng.uniform(-1, 1)) * 30.0 * change
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0 + abs(math.sin(math.radians(angle))) * w / h * 0.5)
+    img = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    if change > 0.6:
+        left = img[:, :w - w // 2]
+        img = np.concatenate([left, img[:, :w // 2][:, ::-1]], axis=1)
+    return np.clip(img, 0.0, 1.0).astype(np.float32)
+
+
+def remix_dense(wall, change, seed):
+    """remix that keeps the wall busy. Zooming in on every transition compounds into ever bigger, simpler shapes, so
+    here the zoom always goes outward (to 1/(1+0.5c)..1/(1+2c)), the shrunken wall is mirror-tiled at a random
+    offset to fill the frame, and the tilt fills its corners by reflection instead of zooming in to hide them.
+    Same seed, same remix."""
+    rng = np.random.default_rng(seed)
+    h, w = wall.shape[:2]
+    img = wall[:, ::-1] if rng.random() < change else wall
+    zoom = 1.0 / math.exp(rng.uniform(math.log(1 + 0.5 * change), math.log(1 + 2.0 * change)))  # always outward
+    sh, sw = max(8, int(h * zoom)), max(8, int(w * zoom))
+    small = cv2.resize(np.ascontiguousarray(img), (sw, sh), interpolation=cv2.INTER_AREA)
+    oy, ox = int(rng.integers(0, sh)), int(rng.integers(0, sw))
+    tiled = np.pad(small, ((oy, h), (ox, w), (0, 0)), mode="symmetric")
+    img = np.ascontiguousarray(tiled[:h, :w])
+    angle = float(rng.uniform(-1, 1)) * 15.0 * change
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
     img = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
     if change > 0.6:
         left = img[:, :w - w // 2]
